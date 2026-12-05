@@ -16,6 +16,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -358,8 +360,13 @@ private fun PairingScreen(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
+                val refreshInteraction = remember { MutableInteractionSource() }
+                val refreshFocused by refreshInteraction.collectIsFocusedAsState()
+
                 Button(
                     onClick = { requestNewSession() },
+                    interactionSource = refreshInteraction,
+                    border = if (refreshFocused) BorderStroke(3.dp, TextPrimary) else null,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AccentCyan,
                         contentColor = AccentCyanInk
@@ -482,9 +489,13 @@ private fun PairedStatusScreen(
                 )
             }
 
+            val unpairInteraction = remember { MutableInteractionSource() }
+            val unpairFocused by unpairInteraction.collectIsFocusedAsState()
+
             OutlinedButton(
                 onClick = onUnpair,
-                border = BorderStroke(1.dp, StatusRose),
+                interactionSource = unpairInteraction,
+                border = BorderStroke(if (unpairFocused) 3.dp else 1.dp, if (unpairFocused) TextPrimary else StatusRose),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusRose),
                 shape = RoundedCornerShape(12.dp)
             ) {
@@ -601,8 +612,13 @@ private fun PermissionChecklistRow(
             )
         }
 
+        val buttonInteraction = remember { MutableInteractionSource() }
+        val isFocused by buttonInteraction.collectIsFocusedAsState()
+
         Button(
             onClick = onClick,
+            interactionSource = buttonInteraction,
+            border = if (isFocused) BorderStroke(3.dp, TextPrimary) else null,
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (granted) SurfaceElevated else AccentCyan,
                 contentColor = if (granted) TextPrimary else AccentCyanInk
