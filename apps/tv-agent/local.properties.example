@@ -1,0 +1,6 @@
+# Salin file ini menjadi local.properties (atau set lewat GitHub Actions Secrets saat build CI).
+# JANGAN PERNAH memasukkan SUPABASE_SERVICE_ROLE_KEY ke dalam APK Android TV!
+
+AURACAST_WEB_URL=https://your-auracast-app.vercel.app
+AURACAST_SUPABASE_URL=https://your-project.supabase.co
+AURACAST_SUPABASE_ANON_KEY=your-publishable-or-anon-key

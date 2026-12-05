@@ -1,0 +1,138 @@
+import type { PreferredResolution } from "@/types/database";
+
+export type TvPresencePayload = {
+  role: "tv";
+  online: boolean;
+  screen_ready: boolean;
+  auto_skip: boolean;
+  accessibility_ready?: boolean;
+  app_version?: string;
+};
+
+export type StreamQuality = {
+  width: number;
+  height: number;
+  fps: number;
+};
+
+export const QUALITY_PRESETS: Record<PreferredResolution, StreamQuality> = {
+  "480p": { width: 854, height: 480, fps: 15 },
+  "720p": { width: 1280, height: 720, fps: 20 },
+};
+
+export type SignalType =
+  | "REQUEST_STREAM"
+  | "STOP_STREAM"
+  | "OFFER"
+  | "ANSWER"
+  | "ICE_CANDIDATE";
+
+export type IceCandidatePayload = {
+  candidate: string;
+  sdpMid: string | null;
+  sdpMLineIndex: number | null;
+};
+
+export type SignalMessage = {
+  type: SignalType;
+  sender: "web" | "tv";
+  session_id?: string;
+  payload?: {
+    sdp?: string;
+    candidate?: IceCandidatePayload;
+    quality?: StreamQuality;
+  };
+};
+
+export type CommandAction =
+  | "DPAD"
+  | "GLOBAL"
+  | "VOLUME"
+  | "LAUNCH_URL"
+  | "LAUNCH_APP"
+  | "TEXT_INPUT"
+  | "CONFIG";
+
+export type RemoteKey =
+  | "UP"
+  | "DOWN"
+  | "LEFT"
+  | "RIGHT"
+  | "OK"
+  | "BACK"
+  | "HOME"
+  | "RECENTS"
+  | "VOL_UP"
+  | "VOL_DOWN"
+  | "MUTE";
+
+export type TvCommandMessage = {
+  id: string;
+  timestamp: number;
+  action: CommandAction;
+  payload: {
+    key?: RemoteKey;
+    url?: string;
+    package_name?: string;
+    text?: string;
+    auto_skip_enabled?: boolean;
+    preferred_resolution?: PreferredResolution;
+  };
+};
+
+export type TvEventType =
+  | "CMD_ACK"
+  | "AD_SKIPPED"
+  | "PERMISSION_REQUIRED"
+  | "ERROR";
+
+export type TvEventMessage = {
+  type: TvEventType;
+  cmd_id?: string;
+  message: string;
+  timestamp: number;
+};
+
+export type IceServerConfig = {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+};
+
+export function createCommandId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `cmd_${crypto.randomUUID()}`;
+  }
+  return `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function getTvChannelName(deviceId: string): string {
+  return `tv-session:${deviceId}`;
+}
+
+export const POPULAR_TV_APPS: ReadonlyArray<{
+  label: string;
+  packageName: string;
+  drmProtected: boolean;
+}> = [
+  {
+    label: "YouTube TV",
+    packageName: "com.google.android.youtube.tv",
+    drmProtected: false,
+  },
+  {
+    label: "SmartTube",
+    packageName: "com.teamsmart.videomanager.tv",
+    drmProtected: false,
+  },
+  {
+    label: "Vidio",
+    packageName: "com.vidio.android.tv",
+    drmProtected: true,
+  },
+  {
+    label: "Netflix",
+    packageName: "com.netflix.ninja",
+    drmProtected: true,
+  },
+];

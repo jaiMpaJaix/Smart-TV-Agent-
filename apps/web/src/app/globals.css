@@ -1,0 +1,204 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --bg-base: #07070a;
+  --bg-surface: #111218;
+  --bg-elevated: #191b24;
+  --bg-overlay: rgba(17, 18, 24, 0.86);
+
+  --text-primary: #f4f6fa;
+  --text-secondary: #a8b0c2;
+  --text-muted: #8e97ab;
+
+  --border-subtle: #242836;
+  --border-control: #636b80;
+  --border-control-hover: #838ca3;
+
+  --accent-cyan: #38bdf8;
+  --accent-cyan-hover: #5ccbff;
+  --accent-cyan-ink: #04131c;
+
+  --status-online: #34d399;
+  --status-headless: #fbbf24;
+  --status-offline: #fb7185;
+
+  --scrollbar-track: #111218;
+  --scrollbar-thumb: #7c859b;
+
+  accent-color: var(--accent-cyan);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 12px;
+    height: 12px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 6px;
+    border: 2px solid var(--scrollbar-track);
+  }
+}
+
+html {
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  scroll-behavior: smooth;
+}
+
+body {
+  min-height: 100dvh;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  overflow-x: clip;
+}
+
+::selection {
+  background-color: rgba(56, 189, 248, 0.28);
+  color: #f4f6fa;
+}
+
+/* Pointer cursor base layer after Tailwind preflight (R-39) */
+@layer base {
+  a[href],
+  button,
+  summary,
+  select,
+  label[for],
+  label:has(> input[type="checkbox"], > input[type="radio"]),
+  [role="button"],
+  [role="link"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="option"],
+  [role="switch"],
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="file"],
+  input[type="submit"],
+  input[type="button"],
+  input[type="reset"],
+  input[type="range"],
+  input[type="color"] {
+    cursor: pointer;
+  }
+
+  :disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+}
+
+/* High-contrast visible keyboard focus indicator (R-32, >= 3:1 contrast) */
+:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+/* Skip link for keyboard navigation */
+.skip-link {
+  position: absolute;
+  top: -120px;
+  left: 16px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background-color: var(--accent-cyan);
+  color: var(--accent-cyan-ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  top: 16px;
+}
+
+/* Native <dialog> top-layer scroll containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(4, 5, 9, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+/* Post-interaction form validation (:user-invalid with fallback class) */
+.ac-input {
+  width: 100%;
+  min-height: 46px;
+  border-radius: 10px;
+  border: 1px solid var(--border-control);
+  background-color: #0b0c11;
+  color: var(--text-primary);
+  padding: 10px 14px;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ac-input::placeholder {
+  color: var(--text-muted);
+}
+
+.ac-input:hover:not(:disabled) {
+  border-color: var(--border-control-hover);
+}
+
+.ac-input:focus-visible {
+  border-color: var(--accent-cyan);
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 1px;
+}
+
+.ac-input:is(:user-invalid, .user-invalid-fallback) {
+  border-color: var(--status-offline);
+  background-color: #1f0e14;
+}
+
+.ac-input:is(:user-valid, .user-valid-fallback) {
+  border-color: var(--status-online);
+}
+
+/* Visually hidden utility for polite live-region screen reader announcements */
+.sr-live:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Respect reduced-motion preference (R-39) */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

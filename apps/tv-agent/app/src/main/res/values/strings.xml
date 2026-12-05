@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AuraCast</string>
+    <string name="accessibility_service_label">AuraCast Kontrol TV &amp; Auto-Skip</string>
+    <string name="accessibility_service_description">Mengizinkan AuraCast menjalankan navigasi remote jarak jauh (Back, Home, D-Pad, input teks) serta melewati iklan YouTube secara otomatis di Google TV.</string>
+</resources>

@@ -1,0 +1,3 @@
+-keep class com.auracast.tvagent.data.** { *; }
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**

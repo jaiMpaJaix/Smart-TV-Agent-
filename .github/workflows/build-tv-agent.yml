@@ -1,0 +1,68 @@
+name: Build AuraCast TV Agent APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+    paths:
+      - "apps/tv-agent/**"
+      - ".github/workflows/build-tv-agent.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Validate required public build secrets
+        env:
+          AURACAST_WEB_URL: ${{ secrets.AURACAST_WEB_URL }}
+          AURACAST_SUPABASE_URL: ${{ secrets.AURACAST_SUPABASE_URL }}
+          AURACAST_SUPABASE_ANON_KEY: ${{ secrets.AURACAST_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$AURACAST_WEB_URL" ] || [ -z "$AURACAST_SUPABASE_URL" ] || [ -z "$AURACAST_SUPABASE_ANON_KEY" ]; then
+            echo "Warning: One or more AURACAST_* GitHub Secrets are empty. Configure them in Settings > Secrets > Actions before publishing a production APK."
+          fi
+
+      - name: Assemble Release APK
+        working-directory: apps/tv-agent
+        env:
+          AURACAST_WEB_URL: ${{ secrets.AURACAST_WEB_URL }}
+          AURACAST_SUPABASE_URL: ${{ secrets.AURACAST_SUPABASE_URL }}
+          AURACAST_SUPABASE_ANON_KEY: ${{ secrets.AURACAST_SUPABASE_ANON_KEY }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Copy APK to artifact filename
+        run: |
+          mkdir -p dist
+          cp apps/tv-agent/app/build/outputs/apk/release/app-release.apk dist/auracast-tv-agent.apk
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: auracast-tv-agent-apk
+          path: dist/auracast-tv-agent.apk
+
+      - name: Publish APK to GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/auracast-tv-agent.apk
+          generate_release_notes: true
