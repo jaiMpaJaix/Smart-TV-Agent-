@@ -1,31 +1,66 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowLeft, BookOpen, Download, Globe, ShieldCheck, Tv } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  BookOpen,
+  Download,
+  Gamepad2,
+  Link2,
+  Settings2,
+  ShieldCheck,
+  Smartphone,
+  Tv,
+} from "lucide-react";
 import { GlassCard } from "@/components/glass/GlassCard";
+import { CopyCodeBlock } from "@/components/guide/CopyCodeBlock";
 import { AppHeader } from "@/components/layout/AppHeader";
-import { isSupabasePublicConfigured } from "@/lib/supabase/env";
+import { getPublicSupabaseEnv } from "@/lib/supabase/env";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Panduan Pasang TV & Publish",
+  title: "Panduan Lengkap AuraCast",
   description:
-    "Langkah sideload APK AuraCast ke Google TV, aktivasi izin, dan publikasi web controller ke Vercel.",
+    "Panduan langkah demi langkah memasang aplikasi di Google TV, menyambungkan pairing 6 digit, mengaktifkan izin, dan mengontrol TV dari HP lintas jaringan.",
 };
 
+const GITHUB_RELEASES_URL =
+  "https://github.com/jaiMpaJaix/Smart-TV-Agent-/releases/latest/download/auracast-tv-agent.apk";
+const ADB_COMMAND =
+  "adb shell appops set com.auracast.tvagent PROJECT_MEDIA allow";
+
+const GUIDE_SECTIONS = [
+  { href: "#cara-kerja", label: "Cara Kerja" },
+  { href: "#pasang-tv", label: "1. Pasang di TV" },
+  { href: "#sambungkan-tv", label: "2. Sambungkan TV" },
+  { href: "#izin-tv", label: "3. Izin di TV" },
+  { href: "#cara-pakai", label: "4. Pakai Remote" },
+  { href: "#pasang-hp", label: "5. Pasang di HP" },
+  { href: "#kendala", label: "Atasi Kendala" },
+  { href: "#pengelola", label: "Setelan Pengelola" },
+] as const;
+
 export default async function GuidePage() {
+  const publicEnv = getPublicSupabaseEnv();
   let userEmail: string | null = null;
 
-  if (isSupabasePublicConfigured()) {
+  if (publicEnv) {
     const supabase = await createSupabaseServerClient();
     if (supabase) {
       const {
         data: { user },
       } = await supabase.auth.getUser();
-      userEmail = user?.email ?? null;
+      if (user?.email_confirmed_at) {
+        userEmail = user.email ?? null;
+      }
     }
   }
+
+  const supabaseCallbackUrl = publicEnv
+    ? `${publicEnv.url}/auth/v1/callback`
+    : "https://PROJECT_REF.supabase.co/auth/v1/callback";
 
   return (
     <div className="min-h-dvh bg-[#07070a] text-[#f4f6fa]">
@@ -55,7 +90,8 @@ export default async function GuidePage() {
         tabIndex={-1}
         className="mx-auto max-w-4xl space-y-8 px-4 py-8 sm:px-6 sm:py-10"
       >
-        <div className="space-y-3 border-b border-[#242836] pb-6">
+        {/* Header */}
+        <section className="space-y-4 border-b border-[#242836] pb-6">
           <Link
             href={userEmail ? "/dashboard" : "/login"}
             className="inline-flex min-h-[44px] items-center gap-2 text-sm font-medium text-[#a8b0c2] hover:text-[#38bdf8]"
@@ -64,208 +100,692 @@ export default async function GuidePage() {
             <span>{userEmail ? "Kembali ke Daftar TV" : "Kembali ke Login"}</span>
           </Link>
 
-          <div className="flex items-center gap-2.5 text-[#38bdf8]">
-            <BookOpen className="h-5 w-5 shrink-0" aria-hidden="true" />
-            <span className="text-xs font-semibold uppercase tracking-wider">
-              Dokumentasi Instalasi &amp; Publish
-            </span>
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#38bdf8]">
+            <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Pusat Informasi &amp; Panduan Penggunaan</span>
           </div>
 
-          <h1 className="text-[clamp(1.5rem,3vw,2.25rem)] font-bold tracking-tight text-[#f4f6fa]">
-            Panduan Pemasangan Google TV &amp; Publikasi Lintas Jaringan
+          <h1 className="text-[clamp(1.5rem,3vw,2.25rem)] font-bold leading-tight tracking-tight text-[#f4f6fa]">
+            Cara Menggunakan &amp; Menyambungkan Google TV ke AuraCast
           </h1>
+
           <p className="text-sm leading-relaxed text-[#a8b0c2] sm:text-base">
-            Ikuti urutan berikut agar Google TV di rumah terhubung secara stabil
-            dan dapat dikendalikan dari HP atau laptop dari jaringan mana pun.
+            Halaman ini menjelaskan seluruh langkah dari nol hingga Anda dapat
+            mengontrol Google TV di rumah dari HP atau laptop, meskipun berada
+            di luar rumah pada jaringan internet berbeda.
           </p>
-        </div>
 
-        {/* Step 1: Deploy Web to Vercel */}
-        <GlassCard variant="solid" className="space-y-4 p-6">
-          <div className="flex items-center gap-2.5">
-            <Globe className="h-5 w-5 shrink-0 text-[#38bdf8]" aria-hidden="true" />
-            <h2 className="text-lg font-semibold text-[#f4f6fa]">
-              1. Publish Web Controller ke Vercel
-            </h2>
-          </div>
-          <ol className="list-decimal space-y-2.5 pl-5 text-sm leading-relaxed text-[#a8b0c2]">
-            <li>
-              Push repositori <code className="font-mono text-[#f4f6fa]">auracast</code> ke
-              GitHub, lalu import di Vercel dengan{" "}
-              <strong className="text-[#f4f6fa]">Root Directory</strong> disetel ke{" "}
-              <code className="font-mono text-[#f4f6fa]">apps/web</code>.
-            </li>
-            <li>
-              Masukkan 5 Environment Variables di Vercel:{" "}
-              <code className="break-all font-mono text-[#f4f6fa]">
-                NEXT_PUBLIC_SUPABASE_URL
-              </code>
-              ,{" "}
-              <code className="break-all font-mono text-[#f4f6fa]">
-                NEXT_PUBLIC_SUPABASE_ANON_KEY
-              </code>
-              ,{" "}
-              <code className="break-all font-mono text-[#f4f6fa]">
-                SUPABASE_SERVICE_ROLE_KEY
-              </code>
-              , serta{" "}
-              <code className="break-all font-mono text-[#f4f6fa]">
-                TURN_API_URL
-              </code>{" "}
-              dan{" "}
-              <code className="break-all font-mono text-[#f4f6fa]">
-                TURN_API_TOKEN
-              </code>{" "}
-              (dari Cloudflare Calls atau Metered.ca agar WebRTC menembus CGNAT
-              jaringan seluler).
-            </li>
-            <li>
-              Di Supabase{" "}
-              <strong className="text-[#f4f6fa]">
-                Authentication &gt; URL Configuration
-              </strong>
-              , tambahkan domain produksi Vercel Anda (
-              <code className="break-all font-mono text-[#f4f6fa]">
-                https://domain-anda.vercel.app/auth/callback
-              </code>
-              ) ke daftar Redirect URLs.
-            </li>
-          </ol>
-        </GlassCard>
+          {/* In-page jump links */}
+          <nav
+            aria-label="Daftar isi panduan"
+            className="flex flex-wrap gap-2 pt-2"
+          >
+            {GUIDE_SECTIONS.map((item) => (
+              <a
+                key={item.href}
+                href={item.href}
+                className="inline-flex min-h-[44px] items-center rounded-xl border border-[#242836] bg-[#111218] px-3.5 text-xs font-medium text-[#f4f6fa] transition-colors hover:border-[#636b80] hover:bg-[#191b24]"
+              >
+                {item.label}
+              </a>
+            ))}
+          </nav>
+        </section>
 
-        {/* Step 2: Build APK */}
-        <GlassCard variant="solid" className="space-y-4 p-6">
-          <div className="flex items-center gap-2.5">
-            <Download className="h-5 w-5 shrink-0 text-[#38bdf8]" aria-hidden="true" />
-            <h2 className="text-lg font-semibold text-[#f4f6fa]">
-              2. Build APK TV Agent via GitHub Actions (atau Android Studio)
-            </h2>
-          </div>
-          <p className="text-sm leading-relaxed text-[#a8b0c2]">
-            Proyek Android TV di{" "}
-            <code className="font-mono text-[#f4f6fa]">apps/tv-agent</code>{" "}
-            sudah dilengkapi workflow otomatis{" "}
-            <code className="break-all font-mono text-[#f4f6fa]">
-              .github/workflows/build-tv-agent.yml
-            </code>
-            . Anda tidak wajib memasang Android Studio di laptop.
-          </p>
-          <ol className="list-decimal space-y-2.5 pl-5 text-sm leading-relaxed text-[#a8b0c2]">
-            <li>
-              Di GitHub repository Anda, buka{" "}
-              <strong className="text-[#f4f6fa]">
-                Settings &gt; Secrets and variables &gt; Actions
-              </strong>
-              , lalu tambahkan 3 secrets publik berikut (jangan pernah
-              memasukkan service role key ke APK):
-              <ul className="mt-2 list-disc space-y-1 pl-5 font-mono text-xs text-[#f4f6fa]">
-                <li>AURACAST_WEB_URL = https://domain-anda.vercel.app</li>
-                <li>AURACAST_SUPABASE_URL = https://PROJECT_REF.supabase.co</li>
-                <li>AURACAST_SUPABASE_ANON_KEY = sb_publishable_...</li>
-              </ul>
-            </li>
-            <li>
-              Jalankan workflow{" "}
-              <strong className="text-[#f4f6fa]">Build AuraCast TV Agent APK</strong>{" "}
-              (atau buat tag rilis seperti{" "}
-              <code className="font-mono text-[#f4f6fa]">v1.0.0</code>) untuk
-              menghasilkan file{" "}
-              <code className="font-mono text-[#f4f6fa]">
-                auracast-tv-agent.apk
-              </code>{" "}
-              langsung di halaman GitHub Releases.
-            </li>
-          </ol>
-        </GlassCard>
+        {/* Overview: Cara Kerja */}
+        <section id="cara-kerja" className="scroll-mt-24">
+          <GlassCard variant="solid" className="space-y-4 p-6">
+            <div className="flex items-center gap-2.5">
+              <Tv className="h-5 w-5 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+              <h2 className="text-lg font-semibold text-[#f4f6fa]">
+                Cara Kerja AuraCast Lintas Jaringan
+              </h2>
+            </div>
 
-        {/* Step 3: Sideload to Google TV */}
-        <GlassCard variant="solid" className="space-y-4 p-6">
-          <div className="flex items-center gap-2.5">
-            <Tv className="h-5 w-5 shrink-0 text-[#38bdf8]" aria-hidden="true" />
-            <h2 className="text-lg font-semibold text-[#f4f6fa]">
-              3. Sideload APK ke Google TV dengan Aplikasi Downloader
-            </h2>
-          </div>
-          <ol className="list-decimal space-y-2.5 pl-5 text-sm leading-relaxed text-[#a8b0c2]">
-            <li>
-              Di Google TV, pasang aplikasi{" "}
-              <strong className="text-[#f4f6fa]">Downloader by AFTVnews</strong>{" "}
-              dari Play Store.
-            </li>
-            <li>
-              Buka{" "}
-              <strong className="text-[#f4f6fa]">
-                Setelan &gt; Sistem &gt; Tentang &gt; Build OS Android TV
-              </strong>{" "}
-              lalu tekan OK 7 kali sampai Opsi Developer aktif.
-            </li>
-            <li>
-              Masuk ke{" "}
-              <strong className="text-[#f4f6fa]">
-                Aplikasi &gt; Keamanan &amp; Pembatasan &gt; Sumber tidak
-                dikenal
-              </strong>{" "}
-              dan izinkan <strong className="text-[#f4f6fa]">Downloader</strong>.
-            </li>
-            <li>
-              Buka Downloader, masukkan URL rilis{" "}
-              <code className="font-mono text-[#f4f6fa]">
-                auracast-tv-agent.apk
-              </code>{" "}
-              dari GitHub Releases Anda, unduh, lalu pilih{" "}
-              <strong className="text-[#f4f6fa]">Install</strong>.
-            </li>
-          </ol>
-        </GlassCard>
+            <p className="text-sm leading-relaxed text-[#a8b0c2]">
+              Remote bawaan Google TV hanya bekerja saat HP dan TV berada di
+              Wi-Fi yang sama. AuraCast menghubungkan dua sisi melalui internet
+              secara aman:
+            </p>
 
-        {/* Step 4: Permissions & Pairing */}
-        <GlassCard variant="solid" className="space-y-4 p-6">
-          <div className="flex items-center gap-2.5">
-            <ShieldCheck
-              className="h-5 w-5 shrink-0 text-[#34d399]"
-              aria-hidden="true"
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <p className="text-sm font-semibold text-[#f4f6fa]">
+                  1. Aplikasi AuraCast di Google TV
+                </p>
+                <p className="text-xs leading-relaxed text-[#a8b0c2]">
+                  Dipasang sekali saja di TV rumah (Android TV / Google TV
+                  minimal Android 10). Berjalan ringan di latar belakang untuk
+                  menerima perintah remote, membuka YouTube, melewati iklan
+                  otomatis, dan mengirim layar saat diminta.
+                </p>
+              </div>
+
+              <div className="space-y-1.5 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <p className="text-sm font-semibold text-[#f4f6fa]">
+                  2. Web Controller di HP atau Laptop
+                </p>
+                <p className="text-xs leading-relaxed text-[#a8b0c2]">
+                  Cukup dibuka lewat browser HP/laptop dari jaringan Wi-Fi atau
+                  data seluler 4G/5G mana pun tanpa perlu instalasi rumit. Anda
+                  dapat mengontrol banyak TV sekaligus dalam satu akun.
+                </p>
+              </div>
+            </div>
+          </GlassCard>
+        </section>
+
+        {/* Step 1: Pasang APK di Google TV */}
+        <section id="pasang-tv" className="scroll-mt-24">
+          <GlassCard variant="solid" className="space-y-5 p-6">
+            <div className="flex items-center gap-2.5">
+              <Download
+                className="h-5 w-5 shrink-0 text-[#38bdf8]"
+                aria-hidden="true"
+              />
+              <h2 className="text-lg font-semibold text-[#f4f6fa]">
+                Langkah 1: Pasang Aplikasi AuraCast di Google TV
+              </h2>
+            </div>
+
+            <p className="text-sm leading-relaxed text-[#a8b0c2]">
+              Siapkan remote fisik Google TV Anda untuk pemasangan pertama kali
+              (memakan waktu sekitar 3 menit):
+            </p>
+
+            <ol className="list-decimal space-y-3 pl-5 text-sm leading-relaxed text-[#a8b0c2]">
+              <li>
+                <strong className="text-[#f4f6fa]">
+                  Pasang aplikasi Downloader di Google TV:
+                </strong>{" "}
+                Buka <strong className="text-[#f4f6fa]">Google Play Store</strong>{" "}
+                di TV, cari dan instal{" "}
+                <strong className="text-[#f4f6fa]">
+                  Downloader by AFTVnews
+                </strong>
+                .
+              </li>
+              <li>
+                <strong className="text-[#f4f6fa]">
+                  Aktifkan izin pemasangan APK (Sumber tidak dikenal):
+                </strong>{" "}
+                Buka menu <strong className="text-[#f4f6fa]">Setelan (ikon gerigi)</strong>{" "}
+                di Google TV, lalu masuk ke{" "}
+                <strong className="text-[#f4f6fa]">
+                  Sistem &gt; Tentang &gt; Build OS Android TV
+                </strong>
+                . Tekan tombol <strong className="text-[#f4f6fa]">OK</strong>{" "}
+                sebanyak 7 kali berturut-turut sampai muncul tulisan{" "}
+                <em>&quot;Anda sekarang adalah developer&quot;</em>.
+              </li>
+              <li>
+                <strong className="text-[#f4f6fa]">
+                  Izinkan Downloader menginstal aplikasi:
+                </strong>{" "}
+                Kembali ke{" "}
+                <strong className="text-[#f4f6fa]">
+                  Setelan &gt; Aplikasi &gt; Keamanan &amp; Pembatasan &gt;
+                  Sumber tidak dikenal
+                </strong>
+                , lalu aktifkan sakelar untuk{" "}
+                <strong className="text-[#f4f6fa]">Downloader</strong>.
+              </li>
+              <li>
+                <strong className="text-[#f4f6fa]">
+                  Unduh dan instal file APK AuraCast:
+                </strong>{" "}
+                Buka aplikasi <strong className="text-[#f4f6fa]">Downloader</strong>{" "}
+                di Google TV, ketik URL rilis APK berikut pada kolom alamat,
+                pilih <strong className="text-[#f4f6fa]">Go</strong>, tunggu
+                unduhan selesai, lalu klik{" "}
+                <strong className="text-[#f4f6fa]">Install</strong> dan{" "}
+                <strong className="text-[#f4f6fa]">Open</strong>.
+              </li>
+            </ol>
+
+            <CopyCodeBlock
+              label="Tautan unduh langsung APK TV Agent (GitHub Releases)"
+              code={GITHUB_RELEASES_URL}
             />
-            <h2 className="text-lg font-semibold text-[#f4f6fa]">
-              4. Aktivasi Izin di TV &amp; Pasang sebagai PWA di HP
-            </h2>
-          </div>
-          <ol className="list-decimal space-y-2.5 pl-5 text-sm leading-relaxed text-[#a8b0c2]">
-            <li>
-              Buka <strong className="text-[#f4f6fa]">AuraCast</strong> di
-              Google TV. Kode pairing 6 karakter dan QR Code akan tampil di
-              layar. Pindai QR Code dari HP atau masukkan kodenya di{" "}
-              <Link href="/dashboard" className="text-[#38bdf8] hover:underline">
-                Dashboard AuraCast
-              </Link>
-              .
-            </li>
-            <li>
-              Di layar status AuraCast pada TV, aktifkan izin{" "}
-              <strong className="text-[#f4f6fa]">Aksesibilitas</strong> (untuk
-              D-Pad, Back, Home, dan Auto-Skip iklan YouTube) serta izin{" "}
-              <strong className="text-[#f4f6fa]">Rekam Layar</strong> (untuk
-              Live View WebRTC).
-            </li>
-            <li>
-              Opsional agar izin Rekam Layar tidak reset saat Google TV
-              dimatikan/restart, jalankan perintah ADB berikut sekali saja dari
-              laptop yang satu Wi-Fi dengan TV:
-              <pre className="mt-2 overflow-x-auto rounded-lg border border-[#242836] bg-[#07070a] p-3 font-mono text-xs text-[#f4f6fa]">
-                <code>
-                  adb shell appops set com.auracast.tvagent PROJECT_MEDIA allow
-                </code>
-              </pre>
-            </li>
-            <li>
-              Di browser HP (Chrome Android / Safari iOS), buka alamat web
-              AuraCast Anda lalu pilih{" "}
-              <strong className="text-[#f4f6fa]">
-                Tambahkan ke Layar Utama (Install App)
-              </strong>{" "}
-              agar tampil penuh seperti aplikasi remote native.
-            </li>
-          </ol>
-        </GlassCard>
+          </GlassCard>
+        </section>
+
+        {/* Step 2: Daftar & Pairing */}
+        <section id="sambungkan-tv" className="scroll-mt-24">
+          <GlassCard variant="solid" className="space-y-5 p-6">
+            <div className="flex items-center gap-2.5">
+              <Link2
+                className="h-5 w-5 shrink-0 text-[#38bdf8]"
+                aria-hidden="true"
+              />
+              <h2 className="text-lg font-semibold text-[#f4f6fa]">
+                Langkah 2: Daftar Akun Aktif &amp; Sambungkan TV (Pairing)
+              </h2>
+            </div>
+
+            <ol className="list-decimal space-y-3 pl-5 text-sm leading-relaxed text-[#a8b0c2]">
+              <li>
+                <strong className="text-[#f4f6fa]">
+                  Buat akun dengan email pribadi aktif:
+                </strong>{" "}
+                Buka halaman{" "}
+                <Link
+                  href="/login"
+                  className="font-medium text-[#38bdf8] hover:underline"
+                >
+                  Masuk / Buat Akun
+                </Link>
+                , pilih tab <strong className="text-[#f4f6fa]">Buat Akun</strong>,
+                lalu masukkan alamat email aktif Anda (misalnya Gmail/Outlook)
+                dan kata sandi minimal 8 karakter berisi huruf dan angka.
+                <br />
+                <span className="text-xs text-[#8e97ab]">
+                  Catatan keamanan: email sementara/fiktif otomatis ditolak
+                  untuk menjaga sistem bebas bot.
+                </span>
+              </li>
+              <li>
+                <strong className="text-[#f4f6fa]">
+                  Klik tautan verifikasi di kotak masuk email Anda:
+                </strong>{" "}
+                Buka aplikasi email di HP Anda, cari email konfirmasi dari
+                AuraCast (periksa juga folder <em>Spam</em> atau <em>Promosi</em>
+                ), lalu klik tautan verifikasinya. Setelah terverifikasi, Anda
+                otomatis masuk ke Dashboard.
+              </li>
+              <li>
+                <strong className="text-[#f4f6fa]">
+                  Lihat kode 6 karakter di layar Google TV:
+                </strong>{" "}
+                Saat aplikasi <strong className="text-[#f4f6fa]">AuraCast</strong>{" "}
+                dibuka di TV, layar menampilkan kode 6 karakter (contoh:{" "}
+                <code className="font-mono text-[#f4f6fa]">A7K-92M</code>) dan{" "}
+                <strong className="text-[#f4f6fa]">QR Code</strong> yang berlaku
+                selama 5 menit.
+              </li>
+              <li>
+                <strong className="text-[#f4f6fa]">
+                  Hubungkan dari HP (pilih salah satu cara):
+                </strong>
+                <ul className="mt-2 list-disc space-y-1.5 pl-5">
+                  <li>
+                    <strong className="text-[#f4f6fa]">Cara Cepat (QR Code):</strong>{" "}
+                    Arahkan kamera HP ke QR Code di layar TV, lalu buka tautan
+                    yang muncul. Dialog pairing terbuka otomatis dengan kode
+                    sudah terisi.
+                  </li>
+                  <li>
+                    <strong className="text-[#f4f6fa]">Cara Manual:</strong>{" "}
+                    Buka Dashboard di HP, tekan{" "}
+                    <strong className="text-[#f4f6fa]">Hubungkan TV Baru</strong>,
+                    ketik kode 6 karakter di layar TV, beri nama ruangan (contoh:
+                    <em> TV Ruang Tamu</em>), lalu tekan{" "}
+                    <strong className="text-[#f4f6fa]">Hubungkan TV Ini</strong>.
+                  </li>
+                </ul>
+              </li>
+              <li>
+                Dalam 2 sampai 3 detik, layar TV akan otomatis berpindah dari
+                halaman kode pairing ke halaman status{" "}
+                <strong className="text-[#34d399]">Terhubung</strong>, dan kartu
+                TV langsung muncul di Dashboard Anda.
+              </li>
+            </ol>
+          </GlassCard>
+        </section>
+
+        {/* Step 3: Aktivasi 2 Izin Penting di TV */}
+        <section id="izin-tv" className="scroll-mt-24">
+          <GlassCard variant="solid" className="space-y-5 p-6">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck
+                className="h-5 w-5 shrink-0 text-[#34d399]"
+                aria-hidden="true"
+              />
+              <h2 className="text-lg font-semibold text-[#f4f6fa]">
+                Langkah 3: Aktifkan 2 Izin Penting di Layar Google TV
+              </h2>
+            </div>
+
+            <p className="text-sm leading-relaxed text-[#a8b0c2]">
+              Setelah pairing berhasil, layar AuraCast di TV menampilkan
+              checklist 2 izin. Gunakan remote TV untuk mengaktifkan keduanya:
+            </p>
+
+            <div className="space-y-4">
+              <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Izin A: Layanan Aksesibilitas (Wajib untuk Remote &amp; Auto-Skip)
+                </h3>
+                <ol className="list-decimal space-y-1.5 pl-5 text-xs leading-relaxed text-[#a8b0c2]">
+                  <li>
+                    Di layar status AuraCast pada TV, tekan tombol{" "}
+                    <strong className="text-[#f4f6fa]">
+                      Aktifkan Aksesibilitas
+                    </strong>
+                    .
+                  </li>
+                  <li>
+                    Pada halaman Setelan Aksesibilitas Google TV, gulir ke bawah
+                    ke bagian <strong className="text-[#f4f6fa]">Layanan</strong>,
+                    pilih{" "}
+                    <strong className="text-[#f4f6fa]">
+                      AuraCast Kontrol TV &amp; Auto-Skip
+                    </strong>
+                    .
+                  </li>
+                  <li>
+                    Ubah status menjadi <strong className="text-[#f4f6fa]">Aktif</strong>{" "}
+                    lalu pilih <strong className="text-[#f4f6fa]">OK / Izinkan</strong>.
+                    Tanpa izin ini, tombol D-Pad, Back, Home, ketik teks, dan
+                    Auto-Skip iklan tidak dapat bekerja.
+                  </li>
+                </ol>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Izin B: Rekam Layar / MediaProjection (Untuk Live Screen Mirroring)
+                </h3>
+                <ol className="list-decimal space-y-1.5 pl-5 text-xs leading-relaxed text-[#a8b0c2]">
+                  <li>
+                    Kembali ke aplikasi AuraCast di TV, lalu tekan tombol{" "}
+                    <strong className="text-[#f4f6fa]">
+                      Izinkan Rekam Layar
+                    </strong>
+                    .
+                  </li>
+                  <li>
+                    Saat dialog sistem Android muncul, pilih{" "}
+                    <strong className="text-[#f4f6fa]">Mulai Sekarang</strong>.
+                  </li>
+                  <li>
+                    Setelah selesai, Anda boleh menekan tombol{" "}
+                    <strong className="text-[#f4f6fa]">Home</strong> di remote TV
+                    untuk menonton seperti biasa. AuraCast tetap berjaga ringan
+                    di latar belakang.
+                  </li>
+                </ol>
+                <p className="pt-1 text-xs text-[#fcd34d]">
+                  Catatan restart TV: OS Android TV mereset izin Rekam Layar
+                  setiap TV dimatikan total. Namun saat TV menyala kembali,
+                  AuraCast otomatis berjalan dalam{" "}
+                  <strong>Mode Perintah Aktif</strong> sehingga peluncur
+                  YouTube, Volume, Back/Home, dan Auto-Skip tetap berfungsi
+                  penuh.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <p className="text-xs font-medium text-[#f4f6fa]">
+                Opsional (tingkat lanjut): buat izin Rekam Layar permanen meski
+                TV restart lewat ADB (cukup dijalankan sekali dari laptop di
+                Wi-Fi yang sama):
+              </p>
+              <CopyCodeBlock label="Perintah ADB permanen" code={ADB_COMMAND} />
+            </div>
+          </GlassCard>
+        </section>
+
+        {/* Step 4: Cara Menggunakan Fitur Remote */}
+        <section id="cara-pakai" className="scroll-mt-24">
+          <GlassCard variant="solid" className="space-y-5 p-6">
+            <div className="flex items-center gap-2.5">
+              <Gamepad2
+                className="h-5 w-5 shrink-0 text-[#38bdf8]"
+                aria-hidden="true"
+              />
+              <h2 className="text-lg font-semibold text-[#f4f6fa]">
+                Langkah 4: Cara Mengontrol TV dari HP atau Laptop
+              </h2>
+            </div>
+
+            <p className="text-sm leading-relaxed text-[#a8b0c2]">
+              Di Dashboard, klik{" "}
+              <strong className="text-[#f4f6fa]">Kelola &amp; Remote</strong>{" "}
+              pada kartu TV tujuan. Ruang kontrol dibagi menjadi 3 tab utama:
+            </p>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Tab Remote
+                </h3>
+                <p className="text-xs leading-relaxed text-[#a8b0c2]">
+                  Navigasi arah (Atas, Bawah, Kiri, Kanan, OK), tombol sistem
+                  (Kembali, Beranda, Aplikasi), kontrol Volume (-, Bisu, +), dan
+                  kolom ketik teks langsung ke kotak pencarian TV.
+                </p>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Tab Quick Cast
+                </h3>
+                <p className="text-xs leading-relaxed text-[#a8b0c2]">
+                  Tempel tautan video atau playlist YouTube lalu klik{" "}
+                  <strong>Putar di TV</strong>. Anda juga bisa menyimpan daftar{" "}
+                  <strong>Preset Favorit</strong> (contoh: Pengajian, Berita,
+                  Musik) agar keluarga dapat memutar tontonan dalam 1 klik.
+                </p>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Tab Setelan &amp; Live View
+                </h3>
+                <p className="text-xs leading-relaxed text-[#a8b0c2]">
+                  Klik <strong>Mulai Live View</strong> saat perlu melihat layar
+                  TV (hemat kuota: otomatis mati saat tab ditutup atau idle 5
+                  menit). Nyalakan atau matikan{" "}
+                  <strong>Auto-Skip Iklan YouTube</strong> dan pilih resolusi{" "}
+                  <code className="font-mono text-[#f4f6fa]">480p</code> atau{" "}
+                  <code className="font-mono text-[#f4f6fa]">720p</code>.
+                </p>
+              </div>
+            </div>
+          </GlassCard>
+        </section>
+
+        {/* Step 5: Pasang PWA di HP */}
+        <section id="pasang-hp" className="scroll-mt-24">
+          <GlassCard variant="solid" className="space-y-4 p-6">
+            <div className="flex items-center gap-2.5">
+              <Smartphone
+                className="h-5 w-5 shrink-0 text-[#38bdf8]"
+                aria-hidden="true"
+              />
+              <h2 className="text-lg font-semibold text-[#f4f6fa]">
+                Langkah 5: Pasang AuraCast ke Layar Utama HP (PWA)
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4 text-xs leading-relaxed text-[#a8b0c2]">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Android (Google Chrome)
+                </h3>
+                <ol className="list-decimal space-y-1 pl-4">
+                  <li>Buka alamat web AuraCast di Chrome.</li>
+                  <li>Ketuk ikon titik tiga di pojok kanan atas.</li>
+                  <li>
+                    Pilih <strong className="text-[#f4f6fa]">Instal aplikasi</strong>{" "}
+                    atau{" "}
+                    <strong className="text-[#f4f6fa]">
+                      Tambahkan ke Layar Utama
+                    </strong>
+                    .
+                  </li>
+                </ol>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4 text-xs leading-relaxed text-[#a8b0c2]">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  iPhone / iPad (Safari)
+                </h3>
+                <ol className="list-decimal space-y-1 pl-4">
+                  <li>Buka alamat web AuraCast di Safari.</li>
+                  <li>Ketuk tombol Bagikan (kotak dengan panah ke atas).</li>
+                  <li>
+                    Gulir lalu pilih{" "}
+                    <strong className="text-[#f4f6fa]">
+                      Tambahkan ke Layar Utama
+                    </strong>{" "}
+                    &gt; <strong className="text-[#f4f6fa]">Tambah</strong>.
+                  </li>
+                </ol>
+              </div>
+            </div>
+          </GlassCard>
+        </section>
+
+        {/* Troubleshooting spesifik AuraCast */}
+        <section id="kendala" className="scroll-mt-24">
+          <GlassCard variant="solid" className="space-y-5 p-6">
+            <div className="flex items-center gap-2.5">
+              <AlertCircle
+                className="h-5 w-5 shrink-0 text-[#fbbf24]"
+                aria-hidden="true"
+              />
+              <h2 className="text-lg font-semibold text-[#f4f6fa]">
+                Pemecahan Masalah Umum
+              </h2>
+            </div>
+
+            <div className="space-y-3">
+              <div className="rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Email verifikasi tidak masuk saat mendaftar
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-[#a8b0c2]">
+                  Periksa folder Spam, Junk, atau Promosi pada email Anda.
+                  Pastikan Anda memakai email aktif (domain sementara seperti
+                  tempmail/mailinator otomatis ditolak). Jika belum masuk dalam
+                  1 menit, klik tombol <strong>Kirim Ulang Tautan Verifikasi</strong>{" "}
+                  di halaman Login.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Status TV &quot;Mode Perintah Aktif&quot; tapi Live View belum tampil
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-[#a8b0c2]">
+                  Artinya TV sudah online dan siap menerima perintah YouTube,
+                  Volume, serta Auto-Skip, tetapi izin Rekam Layar belum
+                  diberikan (atau tereset setelah TV restart). Buka aplikasi
+                  AuraCast di TV lalu tekan <strong>Izinkan Rekam Layar</strong>,
+                  atau gunakan perintah ADB permanen pada Langkah 3.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Live View gagal menyambung saat HP memakai data seluler 4G/5G
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-[#a8b0c2]">
+                  Jaringan seluler umumnya berada di balik CGNAT. Pengelola
+                  server perlu mengisi kredensial{" "}
+                  <code className="font-mono text-[#f4f6fa]">TURN_API_URL</code>{" "}
+                  dan{" "}
+                  <code className="font-mono text-[#f4f6fa]">
+                    TURN_API_TOKEN
+                  </code>{" "}
+                  (Cloudflare Calls / Metered.ca) di Vercel agar video WebRTC
+                  dapat melewati relay TURN dengan lancar.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Layar TV tampil hitam pada Live View saat membuka Netflix atau Vidio
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-[#a8b0c2]">
+                  Hal ini merupakan proteksi DRM (<code>FLAG_SECURE</code>)
+                  bawaan sistem operasi Android TV untuk mencegah perekaman
+                  konten berhak cipta. Tombol D-Pad, Back, Home, dan Volume
+                  tetap bekerja normal.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Tombol D-Pad, Back, atau Auto-Skip tidak merespons
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-[#a8b0c2]">
+                  Buka AuraCast di Google TV dan pastikan checklist{" "}
+                  <strong>Layanan Aksesibilitas</strong> berstatus{" "}
+                  <strong>Aktif</strong>. Jika masih belum aktif, tekan tombol{" "}
+                  <strong>Aktifkan Aksesibilitas</strong> lalu nyalakan sakelar{" "}
+                  <em>AuraCast Kontrol TV &amp; Auto-Skip</em>.
+                </p>
+              </div>
+            </div>
+          </GlassCard>
+        </section>
+
+        {/* Collapsible Admin / Self-Host Configuration */}
+        <section id="pengelola" className="scroll-mt-24">
+          <GlassCard variant="muted" className="p-5 sm:p-6">
+            <details>
+              <summary className="flex min-h-[44px] items-center justify-between gap-3 text-sm font-semibold text-[#f4f6fa]">
+                <span className="flex items-center gap-2">
+                  <Settings2
+                    className="h-4 w-4 shrink-0 text-[#38bdf8]"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Panduan Pengelola Server (Google OAuth, Anti-Bot, Vercel &amp;
+                    Build APK)
+                  </span>
+                </span>
+                <span className="shrink-0 text-xs font-normal text-[#8e97ab]">
+                  Buka detail
+                </span>
+              </summary>
+
+              <div className="mt-5 space-y-5 border-t border-[#242836] pt-5 text-xs leading-relaxed text-[#a8b0c2]">
+                <div className="space-y-2.5">
+                  <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                    A. Cara Mengaktifkan Login Google (Google OAuth)
+                  </h3>
+                  <p>
+                    Tombol <strong>Lanjutkan dengan Google</strong> di halaman
+                    login otomatis aktif begitu provider Google dinyalakan di
+                    Supabase (tanpa perlu deploy ulang):
+                  </p>
+                  <ol className="list-decimal space-y-1.5 pl-5">
+                    <li>
+                      Buka{" "}
+                      <strong className="text-[#f4f6fa]">
+                        Google Cloud Console &gt; APIs &amp; Services &gt;
+                        Credentials
+                      </strong>
+                      , lalu buat{" "}
+                      <strong className="text-[#f4f6fa]">
+                        OAuth 2.0 Client ID (Web application)
+                      </strong>
+                      .
+                    </li>
+                    <li>
+                      Pada kolom{" "}
+                      <strong className="text-[#f4f6fa]">
+                        Authorized redirect URIs
+                      </strong>
+                      , tempel URL callback Supabase berikut:
+                    </li>
+                  </ol>
+                  <CopyCodeBlock
+                    label="Authorized Redirect URI untuk Google Cloud Console"
+                    code={supabaseCallbackUrl}
+                  />
+                  <ol className="list-decimal space-y-1.5 pl-5" start={3}>
+                    <li>
+                      Salin <strong className="text-[#f4f6fa]">Client ID</strong>{" "}
+                      dan{" "}
+                      <strong className="text-[#f4f6fa]">Client Secret</strong>{" "}
+                      dari Google Cloud Console.
+                    </li>
+                    <li>
+                      Buka Supabase Dashboard &gt;{" "}
+                      <strong className="text-[#f4f6fa]">
+                        Authentication &gt; Sign In / Providers &gt; Google
+                      </strong>
+                      , aktifkan sakelar{" "}
+                      <strong className="text-[#f4f6fa]">
+                        Enable Sign in with Google
+                      </strong>
+                      , tempel Client ID dan Client Secret, lalu klik{" "}
+                      <strong className="text-[#f4f6fa]">Save</strong>.
+                    </li>
+                  </ol>
+                </div>
+
+                <div className="space-y-2 border-t border-[#242836] pt-4">
+                  <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                    B. Pencegahan Bot &amp; Pembersihan Database Otomatis
+                  </h3>
+                  <ul className="list-disc space-y-1.5 pl-5">
+                    <li>
+                      Pastikan opsi{" "}
+                      <strong className="text-[#f4f6fa]">Confirm email</strong>{" "}
+                      di Supabase{" "}
+                      <em>Authentication &gt; Providers &gt; Email</em> selalu{" "}
+                      <strong className="text-[#f4f6fa]">Aktif</strong>.
+                    </li>
+                    <li>
+                      Endpoint{" "}
+                      <code className="break-all font-mono text-[#f4f6fa]">
+                        POST /api/auth/register
+                      </code>{" "}
+                      otomatis menolak email fiktif/disposable, memeriksa record
+                      DNS MX aktif, menerapkan honeypot + waktu isi form, dan
+                      membatasi percobaan per IP.
+                    </li>
+                    <li>
+                      Jalankan{" "}
+                      <code className="break-all font-mono text-[#f4f6fa]">
+                        supabase/migrations/002_cleanup_and_hardening.sql
+                      </code>{" "}
+                      di SQL Editor Supabase agar akun yang tidak memverifikasi
+                      email lebih dari 24 jam serta sesi pairing kedaluwarsa
+                      dapat dibersihkan secara berkala.
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="space-y-2 border-t border-[#242836] pt-4">
+                  <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                    C. Environment Variables Vercel &amp; GitHub Secrets APK
+                  </h3>
+                  <ul className="list-disc space-y-1.5 pl-5">
+                    <li>
+                      <strong className="text-[#f4f6fa]">Vercel (Root: apps/web):</strong>{" "}
+                      <code className="break-all font-mono text-[#f4f6fa]">
+                        NEXT_PUBLIC_SUPABASE_URL
+                      </code>
+                      ,{" "}
+                      <code className="break-all font-mono text-[#f4f6fa]">
+                        NEXT_PUBLIC_SUPABASE_ANON_KEY
+                      </code>
+                      ,{" "}
+                      <code className="break-all font-mono text-[#f4f6fa]">
+                        SUPABASE_SERVICE_ROLE_KEY
+                      </code>
+                      , opsional{" "}
+                      <code className="break-all font-mono text-[#f4f6fa]">
+                        TURN_API_URL
+                      </code>{" "}
+                      dan{" "}
+                      <code className="break-all font-mono text-[#f4f6fa]">
+                        TURN_API_TOKEN
+                      </code>
+                      .
+                    </li>
+                    <li>
+                      <strong className="text-[#f4f6fa]">
+                        GitHub Actions Secrets (hanya nilai publik):
+                      </strong>{" "}
+                      <code className="break-all font-mono text-[#f4f6fa]">
+                        AURACAST_WEB_URL
+                      </code>
+                      ,{" "}
+                      <code className="break-all font-mono text-[#f4f6fa]">
+                        AURACAST_SUPABASE_URL
+                      </code>
+                      ,{" "}
+                      <code className="break-all font-mono text-[#f4f6fa]">
+                        AURACAST_SUPABASE_ANON_KEY
+                      </code>
+                      .
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </details>
+          </GlassCard>
+        </section>
       </main>
     </div>
   );

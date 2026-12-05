@@ -1,4 +1,8 @@
 import { NextResponse } from "next/server";
+import {
+  checkSlidingWindowRateLimit,
+  getClientIp,
+} from "@/lib/auth/rate-limit";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import {
   generatePairingCode,
@@ -8,6 +12,7 @@ import {
 
 const PAIRING_TTL_MS = 5 * 60 * 1000;
 const MAX_CODE_RETRIES = 5;
+const CREATE_RATE_WINDOW_MS = 15 * 60 * 1000;
 
 interface CreatePairingBody {
   device_model?: unknown;
@@ -21,6 +26,27 @@ function sanitizeDeviceModel(raw: unknown): string {
 }
 
 export async function POST(request: Request) {
+  const ip = getClientIp(request);
+  const ipLimit = checkSlidingWindowRateLimit(
+    `pairing:create:${ip}`,
+    20,
+    CREATE_RATE_WINDOW_MS
+  );
+  if (!ipLimit.allowed) {
+    return NextResponse.json(
+      {
+        error:
+          "Terlalu banyak permintaan kode pairing. Tunggu beberapa menit lalu coba lagi.",
+      },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(ipLimit.retryAfterSeconds),
+        },
+      }
+    );
+  }
   const admin = createSupabaseAdminClient();
   if (!admin) {
     return NextResponse.json(

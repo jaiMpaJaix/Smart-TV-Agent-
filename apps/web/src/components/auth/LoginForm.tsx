@@ -1,8 +1,17 @@
 "use client";
 
-import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Check, Eye, EyeOff, KeyRound } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  Eye,
+  EyeOff,
+  KeyRound,
+  MailCheck,
+  RefreshCw,
+} from "lucide-react";
 import { GlassButton } from "@/components/glass/GlassButton";
 import { GlassCard } from "@/components/glass/GlassCard";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -11,6 +20,7 @@ type AuthMode = "login" | "register" | "reset";
 
 interface LoginFormProps {
   supabaseConfigured: boolean;
+  googleAuthEnabled: boolean;
   initialError?: string | null;
 }
 
@@ -18,12 +28,14 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function LoginForm({
   supabaseConfigured,
+  googleAuthEnabled,
   initialError = null,
 }: LoginFormProps) {
   const router = useRouter();
   const [mode, setMode] = useState<AuthMode>("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [honeypot, setHoneypot] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
   const [emailEdited, setEmailEdited] = useState(false);
@@ -35,21 +47,44 @@ export function LoginForm({
   const [oauthLoading, setOauthLoading] = useState(false);
   const [formError, setFormError] = useState<string | null>(initialError);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(
+    null
+  );
+  const [resending, setResending] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
 
+  const formOpenedAtRef = useRef<number>(0);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const loginTabRef = useRef<HTMLButtonElement>(null);
   const registerTabRef = useRef<HTMLButtonElement>(null);
 
+  useEffect(() => {
+    formOpenedAtRef.current = Date.now();
+  }, []);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
+
   const emailError =
     emailTouched && !EMAIL_PATTERN.test(email.trim())
-      ? "Masukkan alamat email yang valid, misalnya nama@domain.com."
+      ? "Masukkan alamat email yang valid, misalnya nama@gmail.com."
       : null;
 
   const passwordError =
-    mode !== "reset" && passwordTouched && password.length < 8
-      ? "Kata sandi minimal 8 karakter."
+    mode !== "reset" && passwordTouched
+      ? password.length < 8
+        ? "Kata sandi minimal 8 karakter."
+        : mode === "register" &&
+          (!/[A-Za-z]/.test(password) || !/\d/.test(password))
+        ? "Kata sandi harus mengandung minimal 1 huruf dan 1 angka."
+        : null
       : null;
 
   function announce(message: string) {
@@ -67,6 +102,7 @@ export function LoginForm({
     setPasswordEdited(false);
     setEmailTouched(false);
     setPasswordTouched(false);
+    formOpenedAtRef.current = Date.now();
   }
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
@@ -82,6 +118,45 @@ export function LoginForm({
     }
   }
 
+  async function handleResendVerification(targetEmail: string) {
+    if (!targetEmail.trim() || resendCooldown > 0) return;
+
+    setResending(true);
+    setFormError(null);
+    setFormSuccess(null);
+
+    try {
+      const response = await fetch("/api/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: targetEmail.trim() }),
+      });
+
+      const payload = (await response.json()) as {
+        message?: string;
+        error?: string;
+      };
+
+      if (!response.ok) {
+        const msg = payload.error ?? "Gagal mengirim ulang email verifikasi.";
+        setFormError(msg);
+        announce(msg);
+        return;
+      }
+
+      const msg =
+        payload.message ??
+        `Tautan verifikasi baru telah dikirim ke ${targetEmail.trim()}.`;
+      setFormSuccess(msg);
+      setResendCooldown(60);
+      announce(msg);
+    } catch {
+      setFormError("Koneksi terputus saat mengirim ulang email verifikasi.");
+    } finally {
+      setResending(false);
+    }
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError(null);
@@ -89,7 +164,11 @@ export function LoginForm({
 
     const trimmedEmail = email.trim();
     const isEmailValid = EMAIL_PATTERN.test(trimmedEmail);
-    const isPasswordValid = mode === "reset" || password.length >= 8;
+    const isPasswordValid =
+      mode === "reset" ||
+      (password.length >= 8 &&
+        (mode === "login" ||
+          (/[A-Za-z]/.test(password) && /\d/.test(password))));
 
     setEmailTouched(true);
     if (mode !== "reset") {
@@ -104,12 +183,15 @@ export function LoginForm({
 
     if (!isPasswordValid) {
       passwordRef.current?.focus();
-      announce("Kata sandi minimal 8 karakter.");
+      announce(
+        mode === "register"
+          ? "Kata sandi minimal 8 karakter dengan kombinasi huruf dan angka."
+          : "Kata sandi minimal 8 karakter."
+      );
       return;
     }
 
-    const supabase = createSupabaseBrowserClient();
-    if (!supabase) {
+    if (!supabaseConfigured) {
       const msg =
         "Konfigurasi Supabase belum tersedia di apps/web/.env.local. Isi NEXT_PUBLIC_SUPABASE_URL dan NEXT_PUBLIC_SUPABASE_ANON_KEY terlebih dahulu.";
       setFormError(msg);
@@ -120,13 +202,75 @@ export function LoginForm({
     setSubmitting(true);
 
     try {
+      if (mode === "register") {
+        // Use hardened anti-bot server endpoint (MX check + disposable block + rate limit)
+        const response = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: trimmedEmail,
+            password,
+            website: honeypot,
+            form_opened_at: formOpenedAtRef.current,
+          }),
+        });
+
+        const payload = (await response.json()) as {
+          ok?: boolean;
+          email?: string;
+          requires_confirmation?: boolean;
+          message?: string;
+          error?: string;
+        };
+
+        if (!response.ok || !payload.ok) {
+          const msg = payload.error ?? "Pendaftaran gagal diproses.";
+          setFormError(msg);
+          announce(msg);
+          return;
+        }
+
+        if (payload.requires_confirmation) {
+          const verifiedEmail = payload.email ?? trimmedEmail;
+          setPendingVerifyEmail(verifiedEmail);
+          setResendCooldown(60);
+          setPassword("");
+          const msg =
+            payload.message ??
+            `Tautan verifikasi dikirim ke ${verifiedEmail}. Buka kotak masuk email Anda sebelum masuk.`;
+          setFormSuccess(msg);
+          announce(msg);
+        } else {
+          announce("Akun aktif. Mengarahkan ke dashboard TV.");
+          router.push("/dashboard");
+          router.refresh();
+        }
+        return;
+      }
+
+      const supabase = createSupabaseBrowserClient();
+      if (!supabase) {
+        setFormError("Konfigurasi Supabase belum tersedia.");
+        return;
+      }
+
       if (mode === "login") {
-        const { error } = await supabase.auth.signInWithPassword({
+        const { data, error } = await supabase.auth.signInWithPassword({
           email: trimmedEmail,
           password,
         });
 
         if (error) {
+          const lower = error.message.toLowerCase();
+          if (lower.includes("email not confirmed")) {
+            setPendingVerifyEmail(trimmedEmail);
+            const msg =
+              "Email Anda belum diverifikasi. Klik tautan konfirmasi yang kami kirim ke kotak masuk email Anda terlebih dahulu.";
+            setFormError(msg);
+            announce(msg);
+            return;
+          }
+
           const msg =
             error.message === "Invalid login credentials"
               ? "Email atau kata sandi salah. Periksa kembali lalu coba lagi."
@@ -136,37 +280,19 @@ export function LoginForm({
           return;
         }
 
-        announce("Berhasil masuk. Mengarahkan ke dashboard TV.");
-        router.push("/dashboard");
-        router.refresh();
-        return;
-      }
-
-      if (mode === "register") {
-        const { data, error } = await supabase.auth.signUp({
-          email: trimmedEmail,
-          password,
-          options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
-          },
-        });
-
-        if (error) {
-          setFormError(error.message);
-          announce(error.message);
+        if (!data.user?.email_confirmed_at) {
+          await supabase.auth.signOut();
+          setPendingVerifyEmail(trimmedEmail);
+          const msg =
+            "Akun memerlukan email aktif terverifikasi. Buka kotak masuk email Anda dan klik tautan verifikasi.";
+          setFormError(msg);
+          announce(msg);
           return;
         }
 
-        if (data.session) {
-          announce("Akun berhasil dibuat. Mengarahkan ke dashboard TV.");
-          router.push("/dashboard");
-          router.refresh();
-        } else {
-          const msg =
-            "Akun berhasil dibuat. Periksa kotak masuk email Anda untuk konfirmasi sebelum masuk.";
-          setFormSuccess(msg);
-          announce(msg);
-        }
+        announce("Berhasil masuk. Mengarahkan ke dashboard TV.");
+        router.push("/dashboard");
+        router.refresh();
         return;
       }
 
@@ -197,6 +323,13 @@ export function LoginForm({
     setFormError(null);
     setFormSuccess(null);
 
+    if (!googleAuthEnabled) {
+      setFormError(
+        "Login Google belum diaktifkan pada proyek Supabase ini. Masuk menggunakan email aktif Anda."
+      );
+      return;
+    }
+
     const supabase = createSupabaseBrowserClient();
     if (!supabase) {
       const msg =
@@ -212,16 +345,24 @@ export function LoginForm({
         provider: "google",
         options: {
           redirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
+          queryParams: {
+            prompt: "select_account",
+          },
         },
       });
 
       if (error) {
-        setFormError(error.message);
-        announce(error.message);
+        const lower = error.message.toLowerCase();
+        const msg = lower.includes("provider is not enabled")
+          ? "Login Google belum diaktifkan di Supabase Dashboard. Gunakan email aktif terverifikasi."
+          : error.message;
+        setFormError(msg);
+        announce(msg);
         setOauthLoading(false);
       }
     } catch {
-      const msg = "Gagal memulai autentikasi Google. Periksa koneksi jaringan Anda.";
+      const msg =
+        "Gagal memulai autentikasi Google. Periksa koneksi jaringan Anda.";
       setFormError(msg);
       announce(msg);
       setOauthLoading(false);
@@ -256,9 +397,10 @@ export function LoginForm({
           <div className="min-w-0 flex-1 space-y-1">
             <p className="font-semibold">Konfigurasi Supabase belum aktif</p>
             <p className="break-words text-xs leading-relaxed text-[#fde68a]">
-              Salin <code className="break-all font-mono">apps/web/.env.example</code> ke{" "}
-              <code className="break-all font-mono">apps/web/.env.local</code>, masukkan
-              kredensial proyek Supabase Anda, lalu jalankan migrasi{" "}
+              Salin{" "}
+              <code className="break-all font-mono">apps/web/.env.example</code>{" "}
+              ke <code className="break-all font-mono">apps/web/.env.local</code>,
+              masukkan kredensial proyek Supabase Anda, lalu jalankan migrasi{" "}
               <code className="break-all font-mono">
                 supabase/migrations/001_initial_schema.sql
               </code>
@@ -286,8 +428,8 @@ export function LoginForm({
             onKeyDown={handleTabKeyDown}
             className={`min-h-[44px] rounded-lg px-4 text-sm font-semibold transition-colors ${
               mode === "login"
-                ? "bg-[#191b24] text-[#f4f6fa] border border-[#636b80]"
-                : "text-[#a8b0c2] hover:text-[#f4f6fa] border border-transparent"
+                ? "border border-[#636b80] bg-[#191b24] text-[#f4f6fa]"
+                : "border border-transparent text-[#a8b0c2] hover:text-[#f4f6fa]"
             }`}
           >
             Masuk
@@ -305,8 +447,8 @@ export function LoginForm({
             onKeyDown={handleTabKeyDown}
             className={`min-h-[44px] rounded-lg px-4 text-sm font-semibold transition-colors ${
               mode === "register"
-                ? "bg-[#191b24] text-[#f4f6fa] border border-[#636b80]"
-                : "text-[#a8b0c2] hover:text-[#f4f6fa] border border-transparent"
+                ? "border border-[#636b80] bg-[#191b24] text-[#f4f6fa]"
+                : "border border-transparent text-[#a8b0c2] hover:text-[#f4f6fa]"
             }`}
           >
             Buat Akun
@@ -334,7 +476,9 @@ export function LoginForm({
           className="mb-5 flex items-start gap-2.5 rounded-xl border border-[#c93b5a] bg-[#261018] p-3.5 text-sm text-[#fda4af]"
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{formError}</span>
+          <div className="min-w-0 flex-1 space-y-2">
+            <p className="break-words">{formError}</p>
+          </div>
         </div>
       ) : null}
 
@@ -344,7 +488,54 @@ export function LoginForm({
           className="mb-5 flex items-start gap-2.5 rounded-xl border border-[#1d6f56] bg-[#0c211b] p-3.5 text-sm text-[#6ee7b7]"
         >
           <Check className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{formSuccess}</span>
+          <span className="break-words">{formSuccess}</span>
+        </div>
+      ) : null}
+
+      {/* Email Verification Pending Box with Resend Action */}
+      {pendingVerifyEmail ? (
+        <div className="mb-5 space-y-3 rounded-xl border border-[#3a4052] bg-[#0c0d12] p-4">
+          <div className="flex items-start gap-2.5">
+            <MailCheck
+              className="mt-0.5 h-5 w-5 shrink-0 text-[#38bdf8]"
+              aria-hidden="true"
+            />
+            <div className="min-w-0 space-y-1 text-xs leading-relaxed text-[#a8b0c2]">
+              <p className="font-semibold text-[#f4f6fa]">
+                Verifikasi email aktif diperlukan
+              </p>
+              <p className="break-words">
+                Buka kotak masuk atau folder Spam pada{" "}
+                <strong className="font-mono text-[#f4f6fa]">
+                  {pendingVerifyEmail}
+                </strong>{" "}
+                lalu klik tautan konfirmasi. Akun baru dapat masuk ke Dashboard
+                setelah email terverifikasi.
+              </p>
+            </div>
+          </div>
+
+          <GlassButton
+            variant="secondary"
+            fullWidth
+            disabled={resending || resendCooldown > 0}
+            onClick={() => void handleResendVerification(pendingVerifyEmail)}
+            className="text-xs"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 shrink-0 ${
+                resending ? "animate-spin" : ""
+              }`}
+              aria-hidden="true"
+            />
+            <span>
+              {resending
+                ? "Mengirim ulang..."
+                : resendCooldown > 0
+                ? `Kirim ulang dalam ${resendCooldown} detik`
+                : "Kirim Ulang Tautan Verifikasi"}
+            </span>
+          </GlassButton>
         </div>
       ) : null}
 
@@ -359,16 +550,40 @@ export function LoginForm({
             : undefined
         }
       >
-        <form key={mode} onSubmit={handleSubmit} noValidate className="space-y-5">
+        <form
+          key={mode}
+          onSubmit={handleSubmit}
+          noValidate
+          className="space-y-5"
+        >
+          {/* Hidden anti-bot honeypot field */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -left-[9999px] h-0 w-0 overflow-hidden opacity-0"
+          >
+            <label htmlFor="auth-website">Website</label>
+            <input
+              id="auth-website"
+              name="website"
+              type="text"
+              tabIndex={-1}
+              autoComplete="off"
+              value={honeypot}
+              onChange={(e) => setHoneypot(e.target.value)}
+            />
+          </div>
+
           <div>
             <label
               htmlFor="auth-email"
               className="block text-sm font-medium text-[#f4f6fa]"
             >
-              Alamat email
+              Alamat email aktif
             </label>
             <p id="auth-email-hint" className="mt-1 text-xs text-[#8e97ab]">
-              Format: nama@domain.com
+              {mode === "register"
+                ? "Wajib email asli yang aktif (email sementara/fiktif ditolak otomatis)."
+                : "Format: nama@domain.com"}
             </p>
             <input
               ref={emailRef}
@@ -392,7 +607,7 @@ export function LoginForm({
               onInvalid={() => setEmailTouched(true)}
               aria-invalid={emailError ? "true" : "false"}
               aria-describedby={emailDescribedBy}
-              placeholder="email@example.com"
+              placeholder="nama@gmail.com"
               className={`ac-input mt-2 ${
                 emailError ? "user-invalid-fallback" : ""
               }`}
@@ -402,7 +617,10 @@ export function LoginForm({
                 id="auth-email-error"
                 className="mt-1.5 flex items-center gap-1.5 text-xs text-[#fb7185]"
               >
-                <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <AlertCircle
+                  className="h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
                 <span>{emailError}</span>
               </p>
             ) : null}
@@ -421,7 +639,7 @@ export function LoginForm({
                   <button
                     type="button"
                     onClick={() => switchMode("reset")}
-                    className="inline-flex min-h-[44px] items-center rounded-lg px-2 -mr-2 text-xs font-medium text-[#38bdf8] hover:underline"
+                    className="-mr-2 inline-flex min-h-[44px] items-center rounded-lg px-2 text-xs font-medium text-[#38bdf8] hover:underline"
                   >
                     Lupa kata sandi?
                   </button>
@@ -429,9 +647,11 @@ export function LoginForm({
               </div>
 
               {mode === "register" ? (
-                <p id="auth-password-hint" className="mt-1 text-xs text-[#8e97ab]">
-                  Minimal 8 karakter. Anda dapat menempelkan kata sandi dari
-                  pengelola sandi.
+                <p
+                  id="auth-password-hint"
+                  className="mt-1 text-xs text-[#8e97ab]"
+                >
+                  Minimal 8 karakter dengan kombinasi huruf dan angka.
                 </p>
               ) : null}
 
@@ -489,7 +709,10 @@ export function LoginForm({
                   id="auth-password-error"
                   className="mt-1.5 flex items-center gap-1.5 text-xs text-[#fb7185]"
                 >
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <AlertCircle
+                    className="h-3.5 w-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
                   <span>{passwordError}</span>
                 </p>
               ) : null}
@@ -503,36 +726,52 @@ export function LoginForm({
             disabled={submitting || oauthLoading}
           >
             {submitting
-              ? "Memproses..."
+              ? mode === "register"
+                ? "Memeriksa email & mendaftar..."
+                : "Memproses..."
               : mode === "login"
               ? "Masuk ke AuraCast"
               : mode === "register"
-              ? "Buat Akun AuraCast"
+              ? "Daftar & Kirim Verifikasi Email"
               : "Kirim Tautan Reset Sandi"}
           </GlassButton>
         </form>
 
         {mode !== "reset" ? (
-          <>
-            <div className="my-5 flex items-center gap-3">
-              <div className="h-px flex-1 bg-[#242836]" aria-hidden="true" />
-              <span className="text-xs text-[#8e97ab]">atau</span>
-              <div className="h-px flex-1 bg-[#242836]" aria-hidden="true" />
-            </div>
+          googleAuthEnabled ? (
+            <>
+              <div className="my-5 flex items-center gap-3">
+                <div className="h-px flex-1 bg-[#242836]" aria-hidden="true" />
+                <span className="text-xs text-[#8e97ab]">atau</span>
+                <div className="h-px flex-1 bg-[#242836]" aria-hidden="true" />
+              </div>
 
-            <GlassButton
-              variant="secondary"
-              fullWidth
-              onClick={handleGoogleSignIn}
-              disabled={submitting || oauthLoading}
-            >
-              <span>
-                {oauthLoading
-                  ? "Menghubungkan ke Google..."
-                  : "Lanjutkan dengan Google"}
-              </span>
-            </GlassButton>
-          </>
+              <GlassButton
+                variant="secondary"
+                fullWidth
+                onClick={handleGoogleSignIn}
+                disabled={submitting || oauthLoading}
+              >
+                <span>
+                  {oauthLoading
+                    ? "Menghubungkan ke Google..."
+                    : "Lanjutkan dengan Google"}
+                </span>
+              </GlassButton>
+            </>
+          ) : (
+            <div className="mt-5 rounded-xl border border-[#242836] bg-[#0c0d12] p-3.5 text-xs leading-relaxed text-[#8e97ab]">
+              Login Google belum diaktifkan di konfigurasi Supabase. Gunakan
+              email aktif terverifikasi di atas, atau lihat{" "}
+              <Link
+                href="/guide#pengelola"
+                className="font-medium text-[#38bdf8] hover:underline"
+              >
+                panduan aktivasi Google OAuth
+              </Link>
+              .
+            </div>
+          )
         ) : null}
       </div>
     </GlassCard>

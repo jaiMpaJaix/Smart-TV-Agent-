@@ -49,6 +49,10 @@ export default async function RemoteDevicePage({ params }: RemotePageProps) {
     redirect("/login");
   }
 
+  if (!user.email_confirmed_at) {
+    redirect("/login?error=email_not_confirmed");
+  }
+
   const [{ data: device }, { data: shortcuts }] = await Promise.all([
     supabase
       .from("tv_devices")

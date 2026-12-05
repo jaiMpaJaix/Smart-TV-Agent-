@@ -49,6 +49,16 @@ export async function POST(request: Request) {
     );
   }
 
+  if (!user.email_confirmed_at) {
+    return NextResponse.json(
+      {
+        error:
+          "Verifikasi email akun Anda terlebih dahulu sebelum menghubungkan perangkat TV.",
+      },
+      { status: 403, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   let body: ClaimPairingBody;
   try {
     const parsed: unknown = await request.json();

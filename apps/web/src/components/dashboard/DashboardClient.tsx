@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
+  BookOpen,
   Plus,
   RefreshCw,
   SlidersHorizontal,
@@ -231,7 +232,7 @@ export function DashboardClient({
                 membuat kode pairing simulasi langsung dari dialog pairing.
               </p>
             </div>
-            <div className="pt-2">
+            <div className="flex flex-wrap items-center gap-3 pt-2">
               <GlassButton
                 variant="primary"
                 onClick={() => setPairingOpen(true)}
@@ -239,6 +240,17 @@ export function DashboardClient({
                 <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Hubungkan TV Pertama</span>
               </GlassButton>
+
+              <Link
+                href="/guide"
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#636b80] bg-[#191b24] px-4 py-2.5 text-sm font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533]"
+              >
+                <BookOpen
+                  className="h-4 w-4 shrink-0 text-[#38bdf8]"
+                  aria-hidden="true"
+                />
+                <span>Baca Panduan Pemasangan TV</span>
+              </Link>
             </div>
           </div>
         </GlassCard>

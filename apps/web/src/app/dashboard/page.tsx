@@ -38,6 +38,10 @@ export default async function DashboardPage({
     redirect("/login");
   }
 
+  if (!user.email_confirmed_at) {
+    redirect("/login?error=email_not_confirmed");
+  }
+
   const params = await searchParams;
   const initialPairCode =
     typeof params.pair === "string" ? params.pair.trim() : "";

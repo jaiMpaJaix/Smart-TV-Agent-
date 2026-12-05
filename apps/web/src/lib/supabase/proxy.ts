@@ -56,13 +56,18 @@ export async function updateSupabaseSession(
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user && isProtectedPath(pathname)) {
+  const isVerifiedUser = Boolean(user && user.email_confirmed_at);
+
+  if (!isVerifiedUser && isProtectedPath(pathname)) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
+    if (user && !user.email_confirmed_at) {
+      url.searchParams.set("error", "email_not_confirmed");
+    }
     return NextResponse.redirect(url);
   }
 
-  if (user && pathname === "/login") {
+  if (isVerifiedUser && pathname === "/login") {
     const url = request.nextUrl.clone();
     url.pathname = "/dashboard";
     return NextResponse.redirect(url);

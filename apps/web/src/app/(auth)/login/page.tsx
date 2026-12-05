@@ -3,7 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { BookOpen, ShieldCheck, Tv } from "lucide-react";
 import { LoginForm } from "@/components/auth/LoginForm";
-import { isSupabasePublicConfigured } from "@/lib/supabase/env";
+import { getSupabaseAuthSettings } from "@/lib/supabase/auth-settings";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -19,31 +19,45 @@ interface LoginPageProps {
 }
 
 const ERROR_LABELS: Record<string, string> = {
-  missing_code: "Kode autentikasi dari penyedia login tidak ditemukan.",
+  missing_code:
+    "Tautan autentikasi tidak lengkap atau sudah kedaluwarsa. Coba masuk kembali.",
   supabase_not_configured:
     "Konfigurasi Supabase belum diisi pada apps/web/.env.local.",
+  email_not_confirmed:
+    "Email akun Anda belum diverifikasi. Klik tautan konfirmasi di kotak masuk email Anda sebelum membuka Dashboard.",
+  access_denied: "Autentikasi dibatalkan oleh pengguna.",
 };
 
-export default async function LoginPage({ searchParams }: LoginPageProps) {
-  const supabaseConfigured = isSupabasePublicConfigured();
+function formatAuthError(raw: string | undefined): string | null {
+  if (!raw) return null;
+  if (ERROR_LABELS[raw]) return ERROR_LABELS[raw];
+  const lower = raw.toLowerCase();
+  if (lower.includes("provider is not enabled")) {
+    return "Login Google belum diaktifkan pada proyek Supabase. Masuk menggunakan email aktif Anda.";
+  }
+  if (lower.includes("expired")) {
+    return "Tautan verifikasi sudah kedaluwarsa. Kirim ulang tautan verifikasi baru.";
+  }
+  return raw;
+}
 
-  if (supabaseConfigured) {
+export default async function LoginPage({ searchParams }: LoginPageProps) {
+  const authSettings = await getSupabaseAuthSettings();
+
+  if (authSettings.configured) {
     const supabase = await createSupabaseServerClient();
     if (supabase) {
       const {
         data: { user },
       } = await supabase.auth.getUser();
-      if (user) {
+      if (user && user.email_confirmed_at) {
         redirect("/dashboard");
       }
     }
   }
 
   const params = await searchParams;
-  const rawError = params.error;
-  const initialError = rawError
-    ? ERROR_LABELS[rawError] ?? rawError
-    : null;
+  const initialError = formatAuthError(params.error);
 
   return (
     <div className="min-h-dvh bg-[#07070a] text-[#f4f6fa]">
@@ -57,7 +71,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#a8b0c2] hover:bg-[#191b24] hover:text-[#f4f6fa] sm:text-sm"
           >
             <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Panduan Pasang TV</span>
+            <span>Panduan Lengkap</span>
           </Link>
         </div>
       </header>
@@ -69,7 +83,8 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
       >
         <section className="order-1 lg:order-2 lg:col-span-5">
           <LoginForm
-            supabaseConfigured={supabaseConfigured}
+            supabaseConfigured={authSettings.configured}
+            googleAuthEnabled={authSettings.googleEnabled}
             initialError={initialError}
           />
         </section>
@@ -90,7 +105,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
             <div className="space-y-2 rounded-xl border border-[#242836] bg-[#111218] p-5">
               <div className="flex items-center gap-2 text-sm font-semibold text-[#f4f6fa]">
                 <Tv className="h-4 w-4 text-[#38bdf8]" aria-hidden="true" />
-                <span>Pairing 6 digit per perangkat</span>
+                <span>Pairing 6 digit &amp; QR Code</span>
               </div>
               <p className="text-sm leading-relaxed text-[#a8b0c2]">
                 Satu akun dapat mengelola beberapa TV sekaligus, misalnya TV
@@ -104,20 +119,20 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
                   className="h-4 w-4 text-[#34d399]"
                   aria-hidden="true"
                 />
-                <span>Isolasi akun dengan RLS</span>
+                <span>Verifikasi email aktif &amp; RLS</span>
               </div>
               <p className="text-sm leading-relaxed text-[#a8b0c2]">
-                Setiap perangkat terikat ke akun pemilik menggunakan kebijakan
-                Row Level Security PostgreSQL dan token hash perangkat.
+                Pendaftaran memvalidasi domain email aktif (MX) dan mewajibkan
+                konfirmasi kotak masuk agar database bebas akun fiktif dan bot.
               </p>
             </div>
           </div>
 
-          <div className="rounded-xl border border-[#242836] bg-[#0c0d12] p-5">
+          <div className="space-y-4 rounded-xl border border-[#242836] bg-[#0c0d12] p-5">
             <p className="text-xs font-medium text-[#8e97ab]">
               Contoh format kode pairing di layar TV
             </p>
-            <div className="mt-3 flex flex-wrap items-center gap-4">
+            <div className="flex flex-wrap items-center gap-4">
               <span
                 className="inline-block rounded-lg border border-[#3a4052] bg-[#111218] px-4 py-2 font-mono text-2xl font-semibold tracking-[0.2em] text-[#f4f6fa]"
                 aria-label="Contoh kode pairing A7K-92M"
@@ -128,6 +143,21 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
                 Masukkan 6 karakter yang tampil di TV setelah Anda masuk ke
                 dashboard.
               </p>
+            </div>
+
+            <div className="border-t border-[#242836] pt-4">
+              <Link
+                href="/guide"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#636b80] bg-[#191b24] px-4 py-2.5 text-sm font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533]"
+              >
+                <BookOpen
+                  className="h-4 w-4 shrink-0 text-[#38bdf8]"
+                  aria-hidden="true"
+                />
+                <span>
+                  Baru pertama kali? Baca panduan pasang &amp; sambungkan TV
+                </span>
+              </Link>
             </div>
           </div>
         </section>
