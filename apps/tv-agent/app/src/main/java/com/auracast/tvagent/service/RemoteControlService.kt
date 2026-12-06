@@ -410,6 +410,7 @@ class RemoteControlService : Service() {
                     put("screen_ready", webRTCManager.hasScreenPermission())
                     put("auto_skip", prefs.autoSkipEnabled)
                     put("accessibility_ready", AuraCastAccessibilityService.instance != null)
+                    put("android_sdk", Build.VERSION.SDK_INT)
                     put("app_version", BuildConfig.VERSION_NAME)
                 }
             )

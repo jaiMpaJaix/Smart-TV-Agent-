@@ -27,6 +27,7 @@ export interface TvLivePresence {
   screenReady: boolean;
   autoSkip: boolean | null;
   accessibilityReady: boolean | null;
+  androidSdk: number | null;
   appVersion: string | null;
 }
 
@@ -50,6 +51,7 @@ export function useTVCommandChannel(deviceId: string) {
     screenReady: false,
     autoSkip: null,
     accessibilityReady: null,
+    androidSdk: null,
     appVersion: null,
   });
   const [dataChannelOpen, setDataChannelOpen] = useState(false);
@@ -129,6 +131,8 @@ export function useTVCommandChannel(deviceId: string) {
           typeof foundTv.accessibility_ready === "boolean"
             ? foundTv.accessibility_ready
             : null,
+        androidSdk:
+          typeof foundTv.android_sdk === "number" ? foundTv.android_sdk : null,
         appVersion:
           typeof foundTv.app_version === "string" ? foundTv.app_version : null,
       });

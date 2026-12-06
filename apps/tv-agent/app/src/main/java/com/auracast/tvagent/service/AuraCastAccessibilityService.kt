@@ -1,8 +1,15 @@
 package com.auracast.tvagent.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.auracast.tvagent.data.SecurePrefs
@@ -15,13 +22,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 class AuraCastAccessibilityService : AccessibilityService() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var skipDebounceJob: Job? = null
+    private var youtubePollingJob: Job? = null
+
+    @Volatile
+    private var currentForegroundPackage: String = ""
+
     @Volatile
     private var lastSkipClickMs: Long = 0L
 
@@ -34,32 +48,97 @@ class AuraCastAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || !autoSkipEnabled) return
+        if (event == null) return
 
-        val pkg = event.packageName?.toString() ?: return
-        if (pkg !in YOUTUBE_PACKAGES) return
+        val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() }
+        if (pkg != null && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            currentForegroundPackage = pkg
+            syncYouTubeAdPolling(pkg)
+        } else if (pkg != null && pkg in YOUTUBE_PACKAGES) {
+            currentForegroundPackage = pkg
+            syncYouTubeAdPolling(pkg)
+        }
 
-        val type = event.eventType
-        if (type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
-            type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-        ) {
+        if (!autoSkipEnabled) return
+
+        val activePkg = pkg ?: currentForegroundPackage
+        if (activePkg !in YOUTUBE_PACKAGES) return
+
+        // Direct event check catches YouTube TV (Cobalt) TYPE_ANNOUNCEMENT / TYPE_VIEW_FOCUSED
+        // skip cues even when the HTML5 canvas exposes a sparse accessibility tree.
+        if (trySkipFromEvent(event)) {
             return
         }
 
-        // PRD F5: 400ms debounce so CPU stays cool on Google TV hardware
+        // Event-driven 400ms debounced scan alongside periodic YouTube polling
         skipDebounceJob?.cancel()
         skipDebounceJob = serviceScope.launch {
             delay(AUTO_SKIP_DEBOUNCE_MS)
-            scanAndSkipYouTubeAd()
+            scanAndSkipYouTubeAd(manual = false)
+        }
+    }
+
+    private fun trySkipFromEvent(event: AccessibilityEvent): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastSkipClickMs < SKIP_COOLDOWN_MS) return false
+
+        val candidateTexts = buildList {
+            event.text?.forEach { cs ->
+                val raw = cs?.toString().orEmpty()
+                if (raw.isNotBlank()) add(raw)
+            }
+            event.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+
+        val matchedRaw = candidateTexts.firstOrNull { raw ->
+            val norm = normalizeLabel(raw)
+            isSkipAdLabel(norm)
+        } ?: return false
+
+        val sourceClicked = event.source?.let { clickSkipNodeWithFallback(it) } == true
+        val triggered = sourceClicked || (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                performGlobalAction(GLOBAL_ACTION_DPAD_CENTER)
+        )
+
+        if (triggered) {
+            lastSkipClickMs = System.currentTimeMillis()
+            val msg = "Iklan YouTube dilewati otomatis (${matchedRaw.trim()})"
+            onAdSkippedCallback?.invoke(msg)
+            return true
+        }
+        return false
+    }
+
+    private fun syncYouTubeAdPolling(pkg: String) {
+        if (pkg in YOUTUBE_PACKAGES && autoSkipEnabled) {
+            if (youtubePollingJob?.isActive != true) {
+                youtubePollingJob = serviceScope.launch {
+                    while (isActive && autoSkipEnabled) {
+                        val activePkg = rootInActiveWindow?.packageName?.toString()
+                            ?: currentForegroundPackage
+                        if (activePkg !in YOUTUBE_PACKAGES) {
+                            break
+                        }
+                        scanAndSkipYouTubeAd(manual = false)
+                        delay(YOUTUBE_POLL_INTERVAL_MS)
+                    }
+                }
+            }
+        } else {
+            youtubePollingJob?.cancel()
+            youtubePollingJob = null
         }
     }
 
     override fun onInterrupt() {
         skipDebounceJob?.cancel()
+        youtubePollingJob?.cancel()
     }
 
     override fun onDestroy() {
         skipDebounceJob?.cancel()
+        youtubePollingJob?.cancel()
         serviceScope.cancel()
         if (instance === this) {
             instance = null
@@ -68,56 +147,193 @@ class AuraCastAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun scanAndSkipYouTubeAd() {
-        val now = System.currentTimeMillis()
-        if (now - lastSkipClickMs < SKIP_COOLDOWN_MS) return
+    suspend fun triggerManualSkipAd(): Pair<Boolean, String> =
+        withContext(Dispatchers.Main) {
+            scanAndSkipYouTubeAd(manual = true)
+        }
 
-        val root = rootInActiveWindow ?: return
+    private fun collectRootNodes(): List<AccessibilityNodeInfo> {
+        val roots = mutableListOf<AccessibilityNodeInfo>()
         try {
-            val match = findSkipAdNode(root, depth = 0) ?: return
-            val target = findClickableSelfOrParent(match) ?: return
-
-            if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                lastSkipClickMs = System.currentTimeMillis()
-                onAdSkippedCallback?.invoke("Iklan YouTube berhasil dilewati otomatis")
+            val allWindows = windows
+            if (!allWindows.isNullOrEmpty()) {
+                // Prioritize focused / active application windows first
+                val sorted = allWindows.sortedByDescending {
+                    (if (it.isActive) 4 else 0) + (if (it.isFocused) 2 else 0)
+                }
+                for (win in sorted) {
+                    val root = win.root ?: continue
+                    if (roots.none { it == root }) {
+                        roots.add(root)
+                    }
+                }
             }
         } catch (_: Exception) {
-            // Active window changed while traversing; ignore safely
+            // Fall back to rootInActiveWindow
         }
+
+        val activeRoot = rootInActiveWindow
+        if (activeRoot != null && roots.none { it == activeRoot }) {
+            roots.add(0, activeRoot)
+        }
+        return roots
+    }
+
+    private fun scanAndSkipYouTubeAd(manual: Boolean): Pair<Boolean, String> {
+        val now = System.currentTimeMillis()
+        if (!manual && now - lastSkipClickMs < SKIP_COOLDOWN_MS) {
+            return false to "Menunggu jeda cooldown Auto-Skip."
+        }
+
+        val roots = collectRootNodes()
+        if (roots.isEmpty()) {
+            return false to "Tidak ada jendela aktif yang terbaca di TV."
+        }
+
+        var scannedCount = 0
+        for (root in roots) {
+            val match = findSkipAdNode(root, depth = 0) { scannedCount += 1 }
+            if (match != null) {
+                val matchedLabel = (match.text?.toString()
+                    ?: match.contentDescription?.toString()
+                    ?: match.viewIdResourceName
+                    ?: "Skip").trim()
+
+                val triggered = clickSkipNodeWithFallback(match)
+                if (triggered) {
+                    lastSkipClickMs = System.currentTimeMillis()
+                    val msg = "Iklan YouTube dilewati otomatis ($matchedLabel)"
+                    onAdSkippedCallback?.invoke(msg)
+                    return true to msg
+                }
+            }
+        }
+
+        val activePkg = roots.firstOrNull()?.packageName?.toString() ?: currentForegroundPackage
+
+        // When user explicitly taps "Lewati Iklan Sekarang" while YouTube TV is active,
+        // Cobalt often pre-focuses the Skip pill even when its HTML5 DOM hides accessibility nodes.
+        if (manual && activePkg in YOUTUBE_PACKAGES) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                performGlobalAction(GLOBAL_ACTION_DPAD_CENTER)
+            ) {
+                lastSkipClickMs = System.currentTimeMillis()
+                val msg = "Perintah OK (DPAD Center) dikirim untuk melewati iklan YouTube TV"
+                onAdSkippedCallback?.invoke(msg)
+                return true to msg
+            }
+
+            val focused = findFocusedNode(roots)
+            if (focused != null && clickSkipNodeWithFallback(focused)) {
+                lastSkipClickMs = System.currentTimeMillis()
+                val msg = "Elemen aktif YouTube TV diklik untuk melewati iklan"
+                onAdSkippedCallback?.invoke(msg)
+                return true to msg
+            }
+
+            val dm = resources.displayMetrics
+            if (dispatchTapGesture(dm.widthPixels * 0.90f, dm.heightPixels * 0.82f)) {
+                lastSkipClickMs = System.currentTimeMillis()
+                val msg = "Tap area tombol Lewati dikirim ke YouTube TV"
+                onAdSkippedCallback?.invoke(msg)
+                return true to msg
+            }
+        }
+
+        return false to "Tombol Lewati/Skip iklan belum ditemukan di layar aktif ($activePkg, $scannedCount elemen dipindai)."
+    }
+
+    private fun clickSkipNodeWithFallback(node: AccessibilityNodeInfo): Boolean {
+        // Stage 1: Click clickable self or parent (native Android views / SmartTube)
+        val clickable = findClickableSelfOrParent(node)
+        if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+
+        // Stage 2: Direct ACTION_CLICK on matched node
+        if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+
+        // Stage 3: Real screen-coordinate tap gesture (essential for YouTube TV Cobalt HTML5 canvas)
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.isEmpty && rect.width() > 4 && rect.height() > 4) {
+            val tapX = rect.centerX().toFloat()
+            val tapY = rect.centerY().toFloat()
+            if (dispatchTapGesture(tapX, tapY)) {
+                return true
+            }
+        }
+
+        // Stage 4: Focus node + system DPAD Center (Android 13+)
+        val focused = node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
+            node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+        if (focused && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (performGlobalAction(GLOBAL_ACTION_DPAD_CENTER)) {
+                return true
+            }
+        }
+
+        return false
     }
 
     private fun findSkipAdNode(
         node: AccessibilityNodeInfo,
-        depth: Int
+        depth: Int,
+        onVisit: () -> Unit
     ): AccessibilityNodeInfo? {
         if (depth > MAX_TREE_DEPTH) return null
+        onVisit()
 
         val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-        if (SKIP_RESOURCE_IDS.any { viewId.endsWith(it) || viewId.contains(it) }) {
-            if (node.isVisibleToUser) return node
-        }
+        val text = normalizeLabel(node.text?.toString().orEmpty())
+        val desc = normalizeLabel(node.contentDescription?.toString().orEmpty())
 
-        val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
-        val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+        val hasSkipId = SKIP_RESOURCE_IDS.any { viewId.endsWith(it) || viewId.contains(it) }
+        val isCountdown = isCountdownLabel(text) || isCountdownLabel(desc)
 
-        if (isSkipAdLabel(text) || isSkipAdLabel(desc)) {
-            if (node.isVisibleToUser) return node
+        if (!isCountdown && (hasSkipId || isSkipAdLabel(text) || isSkipAdLabel(desc))) {
+            if (node.isVisibleToUser) {
+                return node
+            }
         }
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = findSkipAdNode(child, depth + 1)
+            val found = findSkipAdNode(child, depth + 1, onVisit)
             if (found != null) return found
         }
 
         return null
     }
 
-    private fun isSkipAdLabel(raw: String): Boolean {
-        if (raw.isBlank() || raw.length > 32) return false
-        if (EXCLUDED_SKIP_PHRASES.any { raw.contains(it) }) return false
-        return SKIP_EXACT_OR_PREFIX.any { phrase ->
-            raw == phrase || raw.startsWith("$phrase ") || raw.startsWith("$phrase>")
+    private fun normalizeLabel(raw: String): String {
+        return raw
+            .replace('\u00A0', ' ')
+            .replace('\n', ' ')
+            .replace('\r', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase()
+            .trim('•', '·', '>', '›', '»', '-', '|', ' ')
+    }
+
+    private fun isCountdownLabel(normalized: String): Boolean {
+        if (normalized.isBlank()) return false
+        return COUNTDOWN_MARKERS.any { normalized.contains(it) } ||
+            Regex("\\b\\d+\\b").containsMatchIn(normalized)
+    }
+
+    private fun isSkipAdLabel(normalized: String): Boolean {
+        if (normalized.isBlank() || normalized.length > 36) return false
+        if (EXCLUDED_SKIP_PHRASES.any { normalized.contains(it) }) return false
+        if (isCountdownLabel(normalized)) return false
+
+        return SKIP_MATCH_PHRASES.any { phrase ->
+            normalized == phrase ||
+                normalized.startsWith("$phrase ") ||
+                normalized.endsWith(" $phrase")
         }
     }
 
@@ -126,7 +342,7 @@ class AuraCastAccessibilityService : AccessibilityService() {
     ): AccessibilityNodeInfo? {
         var current: AccessibilityNodeInfo? = node
         var hops = 0
-        while (current != null && hops < 4) {
+        while (current != null && hops < 5) {
             if (current.isClickable && current.isEnabled) {
                 return current
             }
@@ -136,8 +352,8 @@ class AuraCastAccessibilityService : AccessibilityService() {
         return null
     }
 
-    fun performGlobalKey(key: String): Boolean {
-        return when (key) {
+    suspend fun performGlobalKey(key: String): Boolean = withContext(Dispatchers.Main) {
+        when (key) {
             "BACK" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "HOME" -> performGlobalAction(GLOBAL_ACTION_HOME)
             "RECENTS" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
@@ -145,36 +361,113 @@ class AuraCastAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun performDpadKey(key: String): Pair<Boolean, String> {
-        val root = rootInActiveWindow
-            ?: return false to "Tidak ada jendela aktif yang dapat diakses."
-
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
-
-        if (key == "OK") {
-            val target = focused?.let { findClickableSelfOrParent(it) }
-                ?: return false to "Tidak ada elemen fokus yang bisa diklik pada layar ini."
-            val ok = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            return if (ok) {
-                true to "Tombol OK dieksekusi"
-            } else {
-                false to "Aplikasi aktif tidak merespons klik aksesibilitas."
+    suspend fun performDpadKey(key: String): Pair<Boolean, String> =
+        withContext(Dispatchers.Main) {
+            // Tier 1: Native OS-level DPAD global actions (Android 13 / API 33+).
+            // Works inside Google TV Launcher, YouTube TV Cobalt, Netflix, Settings, everywhere.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val globalAction = when (key) {
+                    "UP" -> GLOBAL_ACTION_DPAD_UP
+                    "DOWN" -> GLOBAL_ACTION_DPAD_DOWN
+                    "LEFT" -> GLOBAL_ACTION_DPAD_LEFT
+                    "RIGHT" -> GLOBAL_ACTION_DPAD_RIGHT
+                    "OK" -> GLOBAL_ACTION_DPAD_CENTER
+                    else -> null
+                }
+                if (globalAction != null && performGlobalAction(globalAction)) {
+                    return@withContext true to "Tombol $key dieksekusi (DPAD sistem)"
+                }
             }
+
+            // Tier 2: Android 10-12 (API 29-32) fallback using native focusSearch + click + gesture
+            val roots = collectRootNodes()
+            val root = roots.firstOrNull()
+                ?: return@withContext false to "Tidak ada jendela aktif yang dapat diakses."
+
+            val focused = findFocusedNode(roots)
+
+            if (key == "OK") {
+                val target = focused ?: findSelectedNode(roots)
+                if (target != null) {
+                    val clickable = findClickableSelfOrParent(target)
+                    if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return@withContext true to "Tombol OK dieksekusi"
+                    }
+                    if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
+                        target.performAction(AccessibilityNodeInfo.ACTION_SELECT)
+                    ) {
+                        return@withContext true to "Tombol OK dieksekusi"
+                    }
+
+                    // Gesture tap fallback on focused node's center coordinates
+                    val rect = Rect()
+                    target.getBoundsInScreen(rect)
+                    if (!rect.isEmpty && dispatchTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat())) {
+                        return@withContext true to "Tombol OK dieksekusi (tap fokus)"
+                    }
+                }
+                return@withContext false to "Elemen fokus pada layar ini tidak merespons klik aksesibilitas."
+            }
+
+            // 2a. Try Android's built-in directional focusSearch first (respects Leanback grids & rows)
+            val viewDirection = when (key) {
+                "UP" -> View.FOCUS_UP
+                "DOWN" -> View.FOCUS_DOWN
+                "LEFT" -> View.FOCUS_LEFT
+                "RIGHT" -> View.FOCUS_RIGHT
+                else -> 0
+            }
+
+            if (focused != null && viewDirection != 0) {
+                val nextNative = focused.focusSearch(viewDirection)
+                if (nextNative != null && nextNative != focused && focusNode(nextNative)) {
+                    return@withContext true to "Navigasi $key berhasil"
+                }
+            }
+
+            // 2b. Spatial node traversal across active window
+            val candidates = mutableListOf<AccessibilityNodeInfo>()
+            collectInteractiveNodes(root, candidates, depth = 0)
+
+            if (candidates.isNotEmpty()) {
+                if (focused == null) {
+                    val first = candidates.first()
+                    if (focusNode(first)) {
+                        return@withContext true to "Fokus dipindahkan ke elemen pertama"
+                    }
+                } else {
+                    val target = findNearestNodeInDirection(focused, candidates, key)
+                    if (target != null && focusNode(target)) {
+                        return@withContext true to "Navigasi $key berhasil"
+                    }
+                }
+            }
+
+            // 2c. Scroll container or dispatch directional swipe gesture for canvas apps (YouTube TV on Android 10-12)
+            if (tryScrollDirection(root, key)) {
+                return@withContext true to "Gulir $key dieksekusi"
+            }
+
+            if (dispatchDirectionalSwipe(key)) {
+                return@withContext true to "Gestur arah $key dieksekusi"
+            }
+
+            false to "Navigasi $key tidak didukung oleh aplikasi aktif ini."
         }
 
-        val candidates = mutableListOf<AccessibilityNodeInfo>()
-        collectInteractiveNodes(root, candidates, depth = 0)
-        if (candidates.isEmpty()) {
-            return false to "Aplikasi aktif memakai kanvas kustom tanpa node aksesibilitas."
+    private fun findFocusedNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        for (root in roots) {
+            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { return it }
+            root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)?.let { return it }
         }
+        return null
+    }
 
-        if (focused == null) {
-            val first = candidates.first()
-            val ok = focusNode(first)
-            return ok to if (ok) "Fokus dipindahkan ke elemen pertama" else "Gagal memindahkan fokus."
-        }
-
+    private fun findNearestNodeInDirection(
+        focused: AccessibilityNodeInfo,
+        candidates: List<AccessibilityNodeInfo>,
+        key: String
+    ): AccessibilityNodeInfo? {
         val originRect = Rect()
         focused.getBoundsInScreen(originRect)
         val originCx = originRect.centerX()
@@ -189,10 +482,8 @@ class AuraCastAccessibilityService : AccessibilityService() {
             node.getBoundsInScreen(candidateRect)
             if (candidateRect.isEmpty) continue
 
-            val cx = candidateRect.centerX()
-            val cy = candidateRect.centerY()
-            val dx = cx - originCx
-            val dy = cy - originCy
+            val dx = candidateRect.centerX() - originCx
+            val dy = candidateRect.centerY() - originCy
 
             val matchesDirection = when (key) {
                 "UP" -> dy < -8
@@ -212,15 +503,71 @@ class AuraCastAccessibilityService : AccessibilityService() {
                 bestNode = node
             }
         }
+        return bestNode
+    }
 
-        val target = bestNode ?: return false to "Sudah berada di batas navigasi $key."
-        val ok = focusNode(target)
-        return ok to if (ok) "Navigasi $key berhasil" else "Gagal memindahkan fokus ke arah $key."
+    private fun tryScrollDirection(root: AccessibilityNodeInfo, key: String): Boolean {
+        val scrollable = findScrollableNode(root, depth = 0) ?: return false
+        val action = when (key) {
+            "DOWN", "RIGHT" -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            "UP", "LEFT" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            else -> return false
+        }
+        return scrollable.performAction(action)
+    }
+
+    private fun findScrollableNode(
+        node: AccessibilityNodeInfo,
+        depth: Int
+    ): AccessibilityNodeInfo? {
+        if (depth > 12) return null
+        if (node.isVisibleToUser && node.isScrollable) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findScrollableNode(child, depth + 1)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun findSelectedNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        for (root in roots) {
+            val found = findSelectedNodeRecursive(root, depth = 0)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun findSelectedNodeRecursive(
+        node: AccessibilityNodeInfo,
+        depth: Int
+    ): AccessibilityNodeInfo? {
+        if (depth > MAX_TREE_DEPTH) return null
+        if (node.isVisibleToUser && node.isSelected && (node.isClickable || node.isFocusable)) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findSelectedNodeRecursive(child, depth + 1)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun focusNode(node: AccessibilityNodeInfo): Boolean {
-        return node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
-            node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+        if (node.isFocusable && node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
+            return true
+        }
+        var parent = node.parent
+        var hops = 0
+        while (parent != null && hops < 3) {
+            if (parent.isFocusable && parent.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
+                return true
+            }
+            parent = parent.parent
+            hops += 1
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
     }
 
     private fun collectInteractiveNodes(
@@ -228,7 +575,7 @@ class AuraCastAccessibilityService : AccessibilityService() {
         out: MutableList<AccessibilityNodeInfo>,
         depth: Int
     ) {
-        if (depth > MAX_TREE_DEPTH || out.size >= 160) return
+        if (depth > MAX_TREE_DEPTH || out.size >= 180) return
 
         if (node.isVisibleToUser && node.isEnabled && (node.isFocusable || node.isClickable)) {
             out.add(node)
@@ -240,26 +587,96 @@ class AuraCastAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun injectText(text: String): Pair<Boolean, String> {
-        val root = rootInActiveWindow
-            ?: return false to "Tidak ada jendela aktif untuk menerima input teks."
-
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        val editable = if (focused != null && focused.isEditable) {
-            focused
-        } else {
-            findFirstEditableNode(root, depth = 0)
-        } ?: return false to "Buka kolom pencarian di TV terlebih dahulu sebelum mengirim teks."
-
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+    private fun dispatchTapGesture(x: Float, y: Float): Boolean {
+        return try {
+            val path = Path().apply { moveTo(x, y) }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            dispatchGesture(gesture, null, null)
+        } catch (_: Exception) {
+            false
         }
-        val ok = editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        return if (ok) {
-            true to "Teks berhasil dimasukkan ke TV"
-        } else {
-            false to "Kolom teks tidak menerima injeksi teks langsung."
+    }
+
+    private fun dispatchDirectionalSwipe(key: String): Boolean {
+        val dm = resources.displayMetrics
+        val cx = dm.widthPixels / 2f
+        val cy = dm.heightPixels / 2f
+        val dist = minOf(dm.widthPixels, dm.heightPixels) * 0.25f
+
+        val (startX, startY, endX, endY) = when (key) {
+            "UP" -> Quad(cx, cy - dist / 2f, cx, cy + dist / 2f)
+            "DOWN" -> Quad(cx, cy + dist / 2f, cx, cy - dist / 2f)
+            "LEFT" -> Quad(cx - dist / 2f, cy, cx + dist / 2f, cy)
+            "RIGHT" -> Quad(cx + dist / 2f, cy, cx - dist / 2f, cy)
+            else -> return false
         }
+
+        return try {
+            val path = Path().apply {
+                moveTo(startX, startY)
+                lineTo(endX, endY)
+            }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 140L)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            dispatchGesture(gesture, null, null)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun injectText(text: String): Pair<Boolean, String> =
+        withContext(Dispatchers.Main) {
+            val roots = collectRootNodes()
+            if (roots.isEmpty()) {
+                return@withContext false to "Tidak ada jendela aktif."
+            }
+
+            val focused = findFocusedNode(roots)
+            val editable = if (focused != null && isEditableInput(focused)) {
+                focused
+            } else {
+                roots.firstNotNullOfOrNull { findFirstEditableNode(it, depth = 0) }
+            } ?: return@withContext false to "NO_EDITABLE_FIELD"
+
+            editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            editable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            var inserted = editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+
+            // Clipboard paste fallback for inputs that ignore ACTION_SET_TEXT
+            if (!inserted) {
+                try {
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("AuraCast", text))
+                    inserted = editable.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                } catch (_: Exception) {
+                    // Ignore clipboard errors
+                }
+            }
+
+            if (!inserted) {
+                return@withContext false to "NO_EDITABLE_FIELD"
+            }
+
+            // Submit the search / input automatically (Android 11+ ACTION_IME_ENTER)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                editable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }
+
+            true to "Teks \"$text\" dimasukkan ke kolom input TV"
+        }
+
+    private fun isEditableInput(node: AccessibilityNodeInfo): Boolean {
+        if (!node.isEnabled || !node.isVisibleToUser) return false
+        if (node.isEditable) return true
+        val cls = node.className?.toString().orEmpty()
+        return cls.contains("EditText", ignoreCase = true) ||
+            cls.contains("SearchEditText", ignoreCase = true) ||
+            cls.contains("AutoCompleteTextView", ignoreCase = true)
     }
 
     private fun findFirstEditableNode(
@@ -267,7 +684,7 @@ class AuraCastAccessibilityService : AccessibilityService() {
         depth: Int
     ): AccessibilityNodeInfo? {
         if (depth > MAX_TREE_DEPTH) return null
-        if (node.isVisibleToUser && node.isEnabled && node.isEditable) {
+        if (isEditableInput(node)) {
             return node
         }
         for (i in 0 until node.childCount) {
@@ -278,10 +695,13 @@ class AuraCastAccessibilityService : AccessibilityService() {
         return null
     }
 
+    private data class Quad(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
+
     companion object {
         private const val AUTO_SKIP_DEBOUNCE_MS = 400L
+        private const val YOUTUBE_POLL_INTERVAL_MS = 800L
         private const val SKIP_COOLDOWN_MS = 2000L
-        private const val MAX_TREE_DEPTH = 24
+        private const val MAX_TREE_DEPTH = 28
 
         private val YOUTUBE_PACKAGES = setOf(
             "com.google.android.youtube.tv",
@@ -292,25 +712,40 @@ class AuraCastAccessibilityService : AccessibilityService() {
             "com.liskovsoft.smarttubetv.beta"
         )
 
-        private val SKIP_EXACT_OR_PREFIX = setOf(
+        private val SKIP_MATCH_PHRASES = setOf(
             "skip",
             "skip ad",
             "skip ads",
             "lewati",
-            "lewati iklan"
+            "lewati iklan",
+            "lewati iklan ini",
+            "lewatkan",
+            "lewatkan iklan"
+        )
+
+        private val COUNTDOWN_MARKERS = setOf(
+            "dalam ",
+            " in ",
+            "detik",
+            "second",
+            "akan diputar",
+            "video will play"
         )
 
         private val EXCLUDED_SKIP_PHRASES = setOf(
             "skip trial",
             "skip intro",
             "lewati intro",
-            "skip recap"
+            "skip recap",
+            "lewati rekap",
+            "skip preview"
         )
 
         private val SKIP_RESOURCE_IDS = setOf(
             "skip_ad_button",
             "skip_ad_button_text",
-            "ad_skip_button"
+            "ad_skip_button",
+            "skip_button"
         )
 
         @Volatile
@@ -329,6 +764,12 @@ class AuraCastAccessibilityService : AccessibilityService() {
 
         fun setAutoSkipEnabled(enabled: Boolean) {
             autoSkipEnabled = enabled
+            val active = instance ?: return
+            active.serviceScope.launch {
+                val pkg = active.rootInActiveWindow?.packageName?.toString()
+                    ?: active.currentForegroundPackage
+                active.syncYouTubeAdPolling(pkg)
+            }
         }
     }
 }

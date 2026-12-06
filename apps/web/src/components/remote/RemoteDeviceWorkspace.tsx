@@ -72,6 +72,7 @@ export function RemoteDeviceWorkspace({
   const [savingConfig, setSavingConfig] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [dismissedEventTs, setDismissedEventTs] = useState<number | null>(null);
   const [copiedAdb, setCopiedAdb] = useState(false);
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -148,6 +149,13 @@ export function RemoteDeviceWorkspace({
       ? presence.autoSkip
       : device.auto_skip_enabled;
 
+  const latestAlertEvent =
+    events[0] &&
+    (events[0].type === "PERMISSION_REQUIRED" || events[0].type === "ERROR") &&
+    events[0].timestamp !== dismissedEventTs
+      ? events[0]
+      : null;
+
   function handleTabKeyDown(
     event: KeyboardEvent<HTMLButtonElement>,
     current: ControlTab
@@ -183,7 +191,29 @@ export function RemoteDeviceWorkspace({
     if (!result.ok && result.error) {
       setError(result.error);
     } else {
-      setFeedback(`Teks "${text}" dikirim ke TV.`);
+      setFeedback(`Teks "${text}" dikirim ke kotak input TV.`);
+    }
+  }
+
+  async function handleSearchYouTube(query: string) {
+    bumpActivity();
+    setError(null);
+    const result = await sendCommand("SEARCH_YOUTUBE", { text: query });
+    if (!result.ok && result.error) {
+      setError(result.error);
+    } else {
+      setFeedback(`Membuka pencarian "${query}" di YouTube TV.`);
+    }
+  }
+
+  async function handleManualSkipAd() {
+    bumpActivity();
+    setError(null);
+    const result = await sendCommand("SKIP_AD", {});
+    if (!result.ok && result.error) {
+      setError(result.error);
+    } else {
+      setFeedback("Perintah lewati iklan dikirim ke TV.");
     }
   }
 
@@ -386,6 +416,9 @@ export function RemoteDeviceWorkspace({
             {presence.online
               ? "Tersambung via Realtime"
               : `Terakhir aktif: ${formatRelativeSeen(device.last_seen_at)}`}
+            {presence.online && presence.appVersion
+              ? ` · TV Agent v${presence.appVersion}`
+              : ""}
             {adsSkippedCount > 0
               ? ` · ${adsSkippedCount} iklan dilewati sesi ini`
               : ""}
@@ -450,6 +483,25 @@ export function RemoteDeviceWorkspace({
         </GlassCard>
       ) : null}
 
+      {presence.online && presence.accessibilityReady === false ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-[#8a6116] bg-[#241b0b] p-3.5 text-xs leading-relaxed text-[#fcd34d]"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <div className="min-w-0 space-y-1">
+            <p className="font-semibold text-[#fde68a]">
+              Izin Aksesibilitas AuraCast di Google TV belum aktif
+            </p>
+            <p>
+              Buka Setelan Google TV &gt; Sistem &gt; Aksesibilitas &gt;
+              Layanan, lalu aktifkan AuraCast Kontrol TV &amp; Auto-Skip agar
+              tombol D-Pad, OK, Kembali, dan Auto-Skip iklan berfungsi.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
       {channelError ? (
         <div
           role="alert"
@@ -457,6 +509,32 @@ export function RemoteDeviceWorkspace({
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{channelError}</span>
+        </div>
+      ) : null}
+
+      {latestAlertEvent ? (
+        <div
+          role="alert"
+          className={`flex items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+            latestAlertEvent.type === "PERMISSION_REQUIRED"
+              ? "border-[#8a6116] bg-[#241b0b] text-[#fcd34d]"
+              : "border-[#c93b5a] bg-[#261018] text-[#fda4af]"
+          }`}
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertCircle
+              className="mt-0.5 h-4 w-4 shrink-0"
+              aria-hidden="true"
+            />
+            <span className="break-words">{latestAlertEvent.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDismissedEventTs(latestAlertEvent.timestamp)}
+            className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg px-2 text-xs font-medium hover:bg-white/5"
+          >
+            Tutup
+          </button>
         </div>
       ) : null}
 
@@ -660,6 +738,8 @@ export function RemoteDeviceWorkspace({
               <TactileDPad
                 onSendKey={(action, key) => void handleSendKey(action, key)}
                 onSendText={(text) => void handleSendText(text)}
+                onSearchYouTube={(query) => void handleSearchYouTube(query)}
+                onManualSkipAd={() => void handleManualSkipAd()}
                 disabled={channelState !== "connected"}
               />
             </div>

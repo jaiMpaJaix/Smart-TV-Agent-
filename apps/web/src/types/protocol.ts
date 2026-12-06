@@ -6,6 +6,7 @@ export type TvPresencePayload = {
   screen_ready: boolean;
   auto_skip: boolean;
   accessibility_ready?: boolean;
+  android_sdk?: number;
   app_version?: string;
 };
 
@@ -50,6 +51,8 @@ export type CommandAction =
   | "VOLUME"
   | "LAUNCH_URL"
   | "LAUNCH_APP"
+  | "SEARCH_YOUTUBE"
+  | "SKIP_AD"
   | "TEXT_INPUT"
   | "CONFIG";
 

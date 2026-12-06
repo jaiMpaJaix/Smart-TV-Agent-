@@ -9,7 +9,9 @@ import {
   ChevronUp,
   Home,
   Layers,
+  Search,
   Send,
+  SkipForward,
   Volume1,
   Volume2,
   VolumeX,
@@ -20,22 +22,57 @@ import type { CommandAction, RemoteKey } from "@/types/protocol";
 interface TactileDPadProps {
   onSendKey: (action: CommandAction, key: RemoteKey) => void;
   onSendText: (text: string) => void;
+  onSearchYouTube: (query: string) => void;
+  onManualSkipAd: () => void;
   disabled?: boolean;
+}
+
+function triggerHaptic() {
+  if (
+    typeof navigator !== "undefined" &&
+    typeof navigator.vibrate === "function"
+  ) {
+    try {
+      navigator.vibrate(15);
+    } catch {
+      // Ignore unsupported browsers
+    }
+  }
 }
 
 export function TactileDPad({
   onSendKey,
   onSendText,
+  onSearchYouTube,
+  onManualSkipAd,
   disabled = false,
 }: TactileDPadProps) {
   const [textInput, setTextInput] = useState("");
+  const trimmedInput = textInput.trim();
 
-  function handleTextSubmit(event: FormEvent<HTMLFormElement>) {
+  function pressKey(action: CommandAction, key: RemoteKey) {
+    triggerHaptic();
+    onSendKey(action, key);
+  }
+
+  function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const trimmed = textInput.trim();
-    if (!trimmed) return;
-    onSendText(trimmed);
+    if (!trimmedInput) return;
+    triggerHaptic();
+    onSearchYouTube(trimmedInput);
     setTextInput("");
+  }
+
+  function handleInjectText() {
+    if (!trimmedInput) return;
+    triggerHaptic();
+    onSendText(trimmedInput);
+    setTextInput("");
+  }
+
+  function handleSkipAdClick() {
+    triggerHaptic();
+    onManualSkipAd();
   }
 
   return (
@@ -51,7 +88,7 @@ export function TactileDPad({
           <button
             type="button"
             disabled={disabled}
-            onClick={() => onSendKey("DPAD", "UP")}
+            onClick={() => pressKey("DPAD", "UP")}
             aria-label="Arah Atas"
             className="flex h-14 w-16 items-center justify-center rounded-xl border border-[#636b80] bg-[#191b24] text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533] active:bg-[#111218] disabled:opacity-50"
           >
@@ -62,7 +99,7 @@ export function TactileDPad({
           <button
             type="button"
             disabled={disabled}
-            onClick={() => onSendKey("DPAD", "LEFT")}
+            onClick={() => pressKey("DPAD", "LEFT")}
             aria-label="Arah Kiri"
             className="flex h-14 w-16 items-center justify-center rounded-xl border border-[#636b80] bg-[#191b24] text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533] active:bg-[#111218] disabled:opacity-50"
           >
@@ -72,7 +109,7 @@ export function TactileDPad({
           <button
             type="button"
             disabled={disabled}
-            onClick={() => onSendKey("DPAD", "OK")}
+            onClick={() => pressKey("DPAD", "OK")}
             aria-label="Pilih atau OK"
             className="flex h-14 w-16 items-center justify-center rounded-xl border border-[#38bdf8] bg-[#38bdf8] text-sm font-bold text-[#04131c] transition-colors hover:bg-[#5ccbff] active:bg-[#22acec] disabled:opacity-50"
           >
@@ -82,7 +119,7 @@ export function TactileDPad({
           <button
             type="button"
             disabled={disabled}
-            onClick={() => onSendKey("DPAD", "RIGHT")}
+            onClick={() => pressKey("DPAD", "RIGHT")}
             aria-label="Arah Kanan"
             className="flex h-14 w-16 items-center justify-center rounded-xl border border-[#636b80] bg-[#191b24] text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533] active:bg-[#111218] disabled:opacity-50"
           >
@@ -93,7 +130,7 @@ export function TactileDPad({
           <button
             type="button"
             disabled={disabled}
-            onClick={() => onSendKey("DPAD", "DOWN")}
+            onClick={() => pressKey("DPAD", "DOWN")}
             aria-label="Arah Bawah"
             className="flex h-14 w-16 items-center justify-center rounded-xl border border-[#636b80] bg-[#191b24] text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533] active:bg-[#111218] disabled:opacity-50"
           >
@@ -112,7 +149,7 @@ export function TactileDPad({
         <GlassButton
           variant="secondary"
           disabled={disabled}
-          onClick={() => onSendKey("GLOBAL", "BACK")}
+          onClick={() => pressKey("GLOBAL", "BACK")}
           className="flex-col gap-1 py-2.5 text-xs"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -122,7 +159,7 @@ export function TactileDPad({
         <GlassButton
           variant="secondary"
           disabled={disabled}
-          onClick={() => onSendKey("GLOBAL", "HOME")}
+          onClick={() => pressKey("GLOBAL", "HOME")}
           className="flex-col gap-1 py-2.5 text-xs"
         >
           <Home className="h-4 w-4" aria-hidden="true" />
@@ -132,7 +169,7 @@ export function TactileDPad({
         <GlassButton
           variant="secondary"
           disabled={disabled}
-          onClick={() => onSendKey("GLOBAL", "RECENTS")}
+          onClick={() => pressKey("GLOBAL", "RECENTS")}
           className="flex-col gap-1 py-2.5 text-xs"
         >
           <Layers className="h-4 w-4" aria-hidden="true" />
@@ -149,7 +186,7 @@ export function TactileDPad({
         <GlassButton
           variant="secondary"
           disabled={disabled}
-          onClick={() => onSendKey("VOLUME", "VOL_DOWN")}
+          onClick={() => pressKey("VOLUME", "VOL_DOWN")}
           aria-label="Kurangi volume TV"
           className="text-xs sm:text-sm"
         >
@@ -160,7 +197,7 @@ export function TactileDPad({
         <GlassButton
           variant="secondary"
           disabled={disabled}
-          onClick={() => onSendKey("VOLUME", "MUTE")}
+          onClick={() => pressKey("VOLUME", "MUTE")}
           aria-label="Bisukan atau bunyikan suara TV"
           className="text-xs sm:text-sm"
         >
@@ -171,7 +208,7 @@ export function TactileDPad({
         <GlassButton
           variant="secondary"
           disabled={disabled}
-          onClick={() => onSendKey("VOLUME", "VOL_UP")}
+          onClick={() => pressKey("VOLUME", "VOL_UP")}
           aria-label="Naikkan volume TV"
           className="text-xs sm:text-sm"
         >
@@ -180,40 +217,67 @@ export function TactileDPad({
         </GlassButton>
       </div>
 
-      {/* Direct Text Injection into focused TV field */}
+      {/* Manual YouTube Ad Skip trigger (works alongside background Auto-Skip) */}
+      <GlassButton
+        variant="secondary"
+        fullWidth
+        disabled={disabled}
+        onClick={handleSkipAdClick}
+        aria-label="Lewati iklan YouTube sekarang di TV"
+        className="text-xs sm:text-sm"
+      >
+        <SkipForward className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+        <span>Lewati Iklan YouTube Sekarang</span>
+      </GlassButton>
+
+      {/* YouTube TV Search & Direct Text Injection */}
       <form
-        onSubmit={handleTextSubmit}
-        className="space-y-2 border-t border-[#242836] pt-5"
+        onSubmit={handleSearchSubmit}
+        className="space-y-2.5 border-t border-[#242836] pt-5"
       >
         <label
           htmlFor="tv-text-input"
           className="block text-sm font-medium text-[#f4f6fa]"
         >
-          Ketik teks ke kolom pencarian TV
+          Cari di YouTube TV atau ketik teks
         </label>
-        <p className="text-xs text-[#8e97ab]">
-          Teks dikirim langsung ke kotak input yang sedang aktif di layar TV.
+        <p className="text-xs leading-relaxed text-[#8e97ab]">
+          Pilih Cari di YouTube TV untuk langsung membuka hasil pencarian di
+          layar TV, atau Ketik ke Input TV saat kolom teks di TV sedang terbuka.
         </p>
-        <div className="flex gap-2 pt-1">
-          <input
-            id="tv-text-input"
-            type="text"
-            value={textInput}
-            onChange={(e) => setTextInput(e.target.value)}
-            placeholder="Contoh: pengajian terbaru"
-            enterKeyHint="send"
-            disabled={disabled}
-            className="ac-input min-w-0 flex-1"
-          />
+        <input
+          id="tv-text-input"
+          type="text"
+          value={textInput}
+          onChange={(e) => setTextInput(e.target.value)}
+          placeholder="Contoh: pengajian terbaru"
+          enterKeyHint="search"
+          disabled={disabled}
+          className="ac-input w-full"
+        />
+        <div className="grid grid-cols-1 gap-2 pt-0.5 sm:grid-cols-2">
           <GlassButton
             type="submit"
+            variant="primary"
+            fullWidth
+            disabled={disabled || !trimmedInput}
+            aria-label="Cari kata kunci langsung di YouTube TV"
+            className="text-xs sm:text-sm"
+          >
+            <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Cari di YouTube TV</span>
+          </GlassButton>
+          <GlassButton
+            type="button"
             variant="secondary"
-            disabled={disabled || !textInput.trim()}
-            aria-label="Kirim teks ke TV"
-            className="shrink-0 px-3.5"
+            fullWidth
+            disabled={disabled || !trimmedInput}
+            onClick={handleInjectText}
+            aria-label="Ketik teks ke kolom input aktif di TV"
+            className="text-xs sm:text-sm"
           >
             <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Kirim</span>
+            <span>Ketik ke Input TV</span>
           </GlassButton>
         </div>
       </form>

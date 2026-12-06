@@ -1,5 +1,6 @@
 package com.auracast.tvagent.command
 
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
@@ -25,6 +26,8 @@ class CommandDispatcher(
             "VOLUME" -> handleVolume(command)
             "LAUNCH_URL" -> handleLaunchUrl(command)
             "LAUNCH_APP" -> handleLaunchApp(command)
+            "SEARCH_YOUTUBE" -> handleSearchYouTube(command)
+            "SKIP_AD" -> handleManualSkipAd(command)
             "GLOBAL" -> handleGlobal(command)
             "DPAD" -> handleDpad(command)
             "TEXT_INPUT" -> handleTextInput(command)
@@ -119,6 +122,98 @@ class CommandDispatcher(
             }
         }
 
+    private suspend fun handleSearchYouTube(command: TvCommandMessage): TvEventMessage {
+        val query = command.payload.text?.trim().orEmpty()
+        if (query.isBlank()) {
+            return TvEventMessage(
+                type = "ERROR",
+                cmdId = command.id,
+                message = "Kata kunci pencarian kosong."
+            )
+        }
+        return launchYouTubeSearch(command.id, query)
+    }
+
+    private suspend fun launchYouTubeSearch(
+        cmdId: String,
+        query: String
+    ): TvEventMessage = withContext(Dispatchers.Main) {
+        val searchUri = Uri.parse(
+            "https://www.youtube.com/results?search_query=${Uri.encode(query)}"
+        )
+
+        // 1. Try YouTube TV / SmartTube via ACTION_VIEW search URL (works from any TV screen)
+        for (pkg in YOUTUBE_TARGET_PACKAGES) {
+            if (!isPackageInstalled(pkg)) continue
+
+            val viewIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
+                setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(viewIntent)
+                return@withContext TvEventMessage(
+                    type = "CMD_ACK",
+                    cmdId = cmdId,
+                    message = "Mencari \"$query\" di YouTube TV"
+                )
+            } catch (_: Exception) {
+                // Fallback to ACTION_SEARCH on same package
+            }
+
+            val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+                setPackage(pkg)
+                putExtra(SearchManager.QUERY, query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(searchIntent)
+                return@withContext TvEventMessage(
+                    type = "CMD_ACK",
+                    cmdId = cmdId,
+                    message = "Mencari \"$query\" di YouTube TV"
+                )
+            } catch (_: Exception) {
+                // Try next installed YouTube package
+            }
+        }
+
+        // 2. Generic VIEW fallback
+        val fallbackIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(fallbackIntent)
+            TvEventMessage(
+                type = "CMD_ACK",
+                cmdId = cmdId,
+                message = "Membuka pencarian \"$query\" di TV"
+            )
+        } catch (e: Exception) {
+            TvEventMessage(
+                type = "ERROR",
+                cmdId = cmdId,
+                message = "Gagal membuka pencarian YouTube di TV: ${e.message}"
+            )
+        }
+    }
+
+    private suspend fun handleManualSkipAd(command: TvCommandMessage): TvEventMessage {
+        val service = AuraCastAccessibilityService.instance
+            ?: return TvEventMessage(
+                type = "PERMISSION_REQUIRED",
+                cmdId = command.id,
+                message = "Izin Aksesibilitas AuraCast belum diaktifkan di Google TV."
+            )
+
+        val (ok, detail) = service.triggerManualSkipAd()
+        return TvEventMessage(
+            type = if (ok) "AD_SKIPPED" else "ERROR",
+            cmdId = command.id,
+            message = detail
+        )
+    }
+
     private suspend fun handleLaunchApp(command: TvCommandMessage): TvEventMessage =
         withContext(Dispatchers.Main) {
             val pkg = command.payload.packageName?.trim().orEmpty()
@@ -158,7 +253,7 @@ class CommandDispatcher(
             }
         }
 
-    private fun handleGlobal(command: TvCommandMessage): TvEventMessage {
+    private suspend fun handleGlobal(command: TvCommandMessage): TvEventMessage {
         val service = AuraCastAccessibilityService.instance
             ?: return TvEventMessage(
                 type = "PERMISSION_REQUIRED",
@@ -183,7 +278,7 @@ class CommandDispatcher(
         }
     }
 
-    private fun handleDpad(command: TvCommandMessage): TvEventMessage {
+    private suspend fun handleDpad(command: TvCommandMessage): TvEventMessage {
         val service = AuraCastAccessibilityService.instance
             ?: return TvEventMessage(
                 type = "PERMISSION_REQUIRED",
@@ -200,21 +295,32 @@ class CommandDispatcher(
         )
     }
 
-    private fun handleTextInput(command: TvCommandMessage): TvEventMessage {
-        val service = AuraCastAccessibilityService.instance
-            ?: return TvEventMessage(
-                type = "PERMISSION_REQUIRED",
+    private suspend fun handleTextInput(command: TvCommandMessage): TvEventMessage {
+        val text = command.payload.text?.trim().orEmpty()
+        if (text.isBlank()) {
+            return TvEventMessage(
+                type = "ERROR",
                 cmdId = command.id,
-                message = "Aktifkan layanan Aksesibilitas AuraCast di TV untuk input teks."
+                message = "Teks pencarian kosong."
             )
+        }
 
-        val text = command.payload.text.orEmpty()
-        val (ok, detail) = service.injectText(text)
-        return TvEventMessage(
-            type = if (ok) "CMD_ACK" else "ERROR",
-            cmdId = command.id,
-            message = detail
-        )
+        // First try injecting directly into any active Android EditText on TV
+        val service = AuraCastAccessibilityService.instance
+        if (service != null) {
+            val (ok, detail) = service.injectText(text)
+            if (ok) {
+                return TvEventMessage(
+                    type = "CMD_ACK",
+                    cmdId = command.id,
+                    message = detail
+                )
+            }
+        }
+
+        // Smart fallback: YouTube TV (Cobalt) and TV Home don't expose native EditText.
+        // Automatically open YouTube TV search results so user's search always works!
+        return launchYouTubeSearch(command.id, text)
     }
 
     private fun handleConfig(command: TvCommandMessage): TvEventMessage {
@@ -252,6 +358,7 @@ class CommandDispatcher(
             "com.google.android.youtube.tv",
             "com.teamsmart.videomanager.tv",
             "com.liskovsoft.smarttubetv",
+            "com.liskovsoft.smarttubetv.beta",
             "com.google.android.youtube"
         )
     }
