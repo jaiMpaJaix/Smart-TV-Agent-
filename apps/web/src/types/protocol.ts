@@ -58,6 +58,7 @@ export type CommandAction =
   | "SKIP_AD"
   | "TEXT_INPUT"
   | "DIAGNOSE"
+  | "TRIGGER_UPDATE"
   | "CONFIG";
 
 export type RemoteKey =

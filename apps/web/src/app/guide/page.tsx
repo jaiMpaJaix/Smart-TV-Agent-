@@ -248,6 +248,18 @@ export default async function GuidePage() {
               label="Tautan unduh langsung APK TV Agent (GitHub Releases)"
               code={GITHUB_RELEASES_URL}
             />
+
+            <p className="rounded-xl border border-[#242836] bg-[#0c0d12] p-3.5 text-xs leading-relaxed text-[#a8b0c2]">
+              <strong className="text-[#f4f6fa]">
+                Auto-Update Otomatis (Mulai v2.1.0):
+              </strong>{" "}
+              Pemasangan lewat Downloader hanya perlu dilakukan sekali. Setelah
+              AuraCast v2.1.0 terpasang di TV maupun HP, setiap pembaruan baru
+              otomatis memunculkan notifikasi{" "}
+              <strong className="text-[#f4f6fa]">Update Sekarang</strong> di
+              dalam aplikasi (dan bisa dipicu langsung dari HP ke TV dalam 1
+              klik).
+            </p>
           </GlassCard>
         </section>
 

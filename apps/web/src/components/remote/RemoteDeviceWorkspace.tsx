@@ -14,12 +14,14 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Download,
   Gamepad2,
   Play,
   Settings2,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
+import type { AppVersionManifest } from "@/app/api/app/version/route";
 import { GlassButton } from "@/components/glass/GlassButton";
 import { GlassCard } from "@/components/glass/GlassCard";
 import { QuickCastBar } from "@/components/remote/QuickCastBar";
@@ -33,6 +35,7 @@ import {
   getDeviceStatus,
   type DeviceConnectionState,
 } from "@/lib/devices/status";
+import { isAtLeastSemver, isNewerSemver } from "@/lib/version";
 import type {
   PreferredResolution,
   QuickShortcut,
@@ -74,6 +77,11 @@ export function RemoteDeviceWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [dismissedEventTs, setDismissedEventTs] = useState<number | null>(null);
   const [copiedAdb, setCopiedAdb] = useState(false);
+  const [latestRelease, setLatestRelease] = useState<AppVersionManifest | null>(
+    null
+  );
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [sendingUpdate, setSendingUpdate] = useState(false);
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -126,6 +134,26 @@ export function RemoteDeviceWorkspace({
     }
   }, [confirmDeleteOpen]);
 
+  useEffect(() => {
+    let cancelled = false;
+    async function loadLatestRelease() {
+      try {
+        const res = await fetch("/api/app/version");
+        if (!res.ok) return;
+        const data = (await res.json()) as AppVersionManifest;
+        if (!cancelled && data?.latestVersion) {
+          setLatestRelease(data);
+        }
+      } catch {
+        // Ignore version check failure when offline
+      }
+    }
+    void loadLatestRelease();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Combine live Supabase Realtime Presence with persisted DB heartbeat status
   const dbStatus = getDeviceStatus(device);
   let connectionState: DeviceConnectionState = dbStatus.state;
@@ -153,6 +181,17 @@ export function RemoteDeviceWorkspace({
     presence.online &&
     presence.appVersion !== null &&
     presence.appVersion.startsWith("1.");
+
+  const tvHasUpdate = Boolean(
+    presence.online &&
+      presence.appVersion &&
+      latestRelease &&
+      isNewerSemver(latestRelease.latestVersion, presence.appVersion)
+  );
+
+  const tvSupportsRemoteOta = Boolean(
+    presence.appVersion && isAtLeastSemver(presence.appVersion, "2.1.0")
+  );
 
   const latestAlertEvent =
     events[0] &&
@@ -230,6 +269,24 @@ export function RemoteDeviceWorkspace({
       setError(result.error);
     } else {
       setFeedback("Permintaan diagnosa dikirim ke TV. Lihat hasil di Log Respons TV Agent.");
+    }
+  }
+
+  async function handleTriggerTvUpdate() {
+    bumpActivity();
+    setError(null);
+    setSendingUpdate(true);
+    try {
+      const result = await sendCommand("TRIGGER_UPDATE", {});
+      if (!result.ok && result.error) {
+        setError(result.error);
+      } else {
+        setFeedback(
+          `Perintah unduh update v${latestRelease?.latestVersion ?? "terbaru"} dikirim ke TV. Pantau progres di Log Respons TV Agent.`
+        );
+      }
+    } finally {
+      setSendingUpdate(false);
     }
   }
 
@@ -514,11 +571,61 @@ export function RemoteDeviceWorkspace({
             </p>
             <p>
               Hapus (Uninstall) AuraCast lama di Google TV satu kali, lalu instal
-              APK TV Agent v2.0.0 agar D-Pad, putar tautan YouTube, pencarian,
-              dan Auto-Skip iklan berjalan penuh.
+              APK TV Agent v{latestRelease?.latestVersion ?? "2.1.0"} agar D-Pad,
+              tautan YouTube, pencarian, Auto-Skip, dan fitur auto-update dalam
+              aplikasi berjalan penuh.
             </p>
           </div>
         </div>
+      ) : tvHasUpdate && !updateBannerDismissed && latestRelease ? (
+        <GlassCard
+          variant="solid"
+          className="border-[#38bdf8] bg-[#0c1d28] p-4 sm:p-5"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-semibold text-[#f4f6fa]">
+                Update TV Agent v{latestRelease.latestVersion} tersedia (TV saat
+                ini: v{presence.appVersion})
+              </p>
+              <p className="text-xs leading-relaxed text-[#a8b0c2]">
+                {tvSupportsRemoteOta
+                  ? "Kirim update langsung ke Google TV tanpa perlu membuka Downloader atau mengetik URL."
+                  : "Pasang v2.1.0 satu kali di TV agar semua pembaruan berikutnya otomatis cukup 1 klik dari dalam aplikasi TV atau HP."}
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {tvSupportsRemoteOta ? (
+                <GlassButton
+                  variant="primary"
+                  disabled={channelState !== "connected" || sendingUpdate}
+                  onClick={() => void handleTriggerTvUpdate()}
+                >
+                  <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {sendingUpdate
+                      ? "Mengirim..."
+                      : "Kirim Update ke TV Sekarang"}
+                  </span>
+                </GlassButton>
+              ) : (
+                <Link
+                  href="/guide#pasang-tv"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#38bdf8] bg-[#38bdf8] px-4 text-xs font-semibold text-[#04131c] hover:bg-[#5ccbff]"
+                >
+                  <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Lihat Cara Update v{latestRelease.latestVersion}</span>
+                </Link>
+              )}
+              <GlassButton
+                variant="secondary"
+                onClick={() => setUpdateBannerDismissed(true)}
+              >
+                Nanti
+              </GlassButton>
+            </div>
+          </div>
+        </GlassCard>
       ) : null}
 
       {presence.online && presence.accessibilityReady === false ? (
@@ -939,6 +1046,37 @@ export function RemoteDeviceWorkspace({
                   })}
                 </div>
               </fieldset>
+
+              <div className="space-y-2.5 border-t border-[#242836] pt-5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#f4f6fa]">
+                    Pembaruan Aplikasi TV (OTA)
+                  </span>
+                  <span className="font-mono text-[11px] text-[#8e97ab]">
+                    TV: {presence.appVersion ? `v${presence.appVersion}` : "-"} ·
+                    Terbaru: {latestRelease ? `v${latestRelease.latestVersion}` : "-"}
+                  </span>
+                </div>
+                <p className="text-xs leading-relaxed text-[#8e97ab]">
+                  Mulai v2.1.0, aplikasi TV dan HP memeriksa pembaruan otomatis
+                  dan bisa langsung diupdate dalam 1 klik tanpa mengetik URL.
+                </p>
+                {presence.online && tvSupportsRemoteOta ? (
+                  <GlassButton
+                    variant="secondary"
+                    fullWidth
+                    disabled={channelState !== "connected" || sendingUpdate}
+                    onClick={() => void handleTriggerTvUpdate()}
+                  >
+                    <Download className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                    <span>
+                      {sendingUpdate
+                        ? "Mengirim perintah update..."
+                        : "Cek & Kirim Update ke TV"}
+                    </span>
+                  </GlassButton>
+                ) : null}
+              </div>
 
               <div className="space-y-2.5 border-t border-[#242836] pt-5">
                 <div className="flex items-center justify-between gap-2">

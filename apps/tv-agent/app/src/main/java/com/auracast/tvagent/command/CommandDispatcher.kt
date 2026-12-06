@@ -13,12 +13,20 @@ import com.auracast.tvagent.data.SecurePrefs
 import com.auracast.tvagent.data.TvCommandMessage
 import com.auracast.tvagent.data.TvEventMessage
 import com.auracast.tvagent.service.AuraCastAccessibilityService
+import com.auracast.tvagent.update.AppUpdateManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class CommandDispatcher(
     private val context: Context,
     private val prefs: SecurePrefs,
-    private val onConfigChanged: () -> Unit
+    private val onConfigChanged: () -> Unit,
+    private val onAsyncEvent: (TvEventMessage) -> Unit = {}
 ) {
+
+    private val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val audioManager: AudioManager =
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -39,6 +47,7 @@ class CommandDispatcher(
             "DPAD" -> handleDpad(command)
             "TEXT_INPUT" -> handleTextInput(command)
             "DIAGNOSE" -> handleDiagnose(command)
+            "TRIGGER_UPDATE" -> handleTriggerUpdate(command)
             "CONFIG" -> handleConfig(command)
             else -> TvEventMessage(
                 type = "ERROR",
@@ -400,6 +409,49 @@ class CommandDispatcher(
             type = "CMD_ACK",
             cmdId = command.id,
             message = "v${BuildConfig.VERSION_NAME} | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | Aksesibilitas: $accStatus | Overlay: $overlayStatus | Mode: $dpadMode | $screenInfo"
+        )
+    }
+
+    private suspend fun handleTriggerUpdate(command: TvCommandMessage): TvEventMessage {
+        val currentState = AppUpdateManager.state.value
+        if (currentState.downloading) {
+            return TvEventMessage(
+                type = "CMD_ACK",
+                cmdId = command.id,
+                message = "TV sedang mengunduh pembaruan (${currentState.downloadProgress}%)."
+            )
+        }
+
+        val manifest = AppUpdateManager.checkForUpdate(prefs.webBaseUrl, manual = true)
+        val afterCheck = AppUpdateManager.state.value
+        if (!afterCheck.hasUpdate || afterCheck.availableVersion.isNullOrBlank()) {
+            val ver = manifest?.latestVersion?.takeIf { it.isNotBlank() } ?: BuildConfig.VERSION_NAME
+            return TvEventMessage(
+                type = "CMD_ACK",
+                cmdId = command.id,
+                message = "AuraCast di TV sudah versi terbaru (v$ver)."
+            )
+        }
+
+        val targetVer = afterCheck.availableVersion
+        updateScope.launch {
+            val (ok, detail) = AppUpdateManager.downloadAndInstall(
+                context = context.applicationContext,
+                webBaseUrl = prefs.webBaseUrl,
+                fromBackground = true
+            )
+            onAsyncEvent(
+                TvEventMessage(
+                    type = if (ok) "CMD_ACK" else "ERROR",
+                    message = detail
+                )
+            )
+        }
+
+        return TvEventMessage(
+            type = "CMD_ACK",
+            cmdId = command.id,
+            message = "Mulai mengunduh AuraCast v$targetVer di TV. Dialog Instal akan muncul otomatis saat selesai."
         )
     }
 

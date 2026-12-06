@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,7 +63,10 @@ import com.auracast.tvagent.data.SecurePrefs
 import com.auracast.tvagent.service.AuraCastAccessibilityService
 import com.auracast.tvagent.service.RemoteControlService
 import com.auracast.tvagent.service.TvServiceUiState
+import com.auracast.tvagent.update.AppUpdateManager
+import com.auracast.tvagent.update.AppUpdateUiState
 import com.auracast.tvagent.util.QrCodeGenerator
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -128,7 +132,12 @@ class MainActivity : ComponentActivity() {
             val serviceState by RemoteControlService.uiState.collectAsState()
             val accessibilityEnabled by AuraCastAccessibilityService.isConnected.collectAsState()
             val overlayEnabled by overlayGrantedState.collectAsState()
+            val updateState by AppUpdateManager.state.collectAsState()
             var isPaired by remember { mutableStateOf(prefs.isPaired()) }
+
+            LaunchedEffect(Unit) {
+                AppUpdateManager.checkForUpdate(prefs.webBaseUrl, manual = false)
+            }
 
             LaunchedEffect(serviceState.unpairedRemotely) {
                 if (serviceState.unpairedRemotely) {
@@ -146,6 +155,21 @@ class MainActivity : ComponentActivity() {
                     PairingScreen(
                         prefs = prefs,
                         apiClient = apiClient,
+                        updateState = updateState,
+                        onCheckUpdate = {
+                            lifecycleScope.launch {
+                                AppUpdateManager.checkForUpdate(prefs.webBaseUrl, manual = true)
+                            }
+                        },
+                        onInstallUpdate = {
+                            lifecycleScope.launch {
+                                AppUpdateManager.downloadAndInstall(
+                                    context = applicationContext,
+                                    webBaseUrl = prefs.webBaseUrl,
+                                    fromBackground = false
+                                )
+                            }
+                        },
                         onPairedSuccess = {
                             isPaired = true
                             startHeadlessService()
@@ -157,6 +181,21 @@ class MainActivity : ComponentActivity() {
                         serviceState = serviceState,
                         accessibilityEnabled = accessibilityEnabled,
                         overlayEnabled = overlayEnabled,
+                        updateState = updateState,
+                        onCheckUpdate = {
+                            lifecycleScope.launch {
+                                AppUpdateManager.checkForUpdate(prefs.webBaseUrl, manual = true)
+                            }
+                        },
+                        onInstallUpdate = {
+                            lifecycleScope.launch {
+                                AppUpdateManager.downloadAndInstall(
+                                    context = applicationContext,
+                                    webBaseUrl = prefs.webBaseUrl,
+                                    fromBackground = false
+                                )
+                            }
+                        },
                         onOpenAccessibilitySettings = { openAccessibilitySettingsSafely() },
                         onOpenOverlaySettings = { openOverlaySettingsSafely() },
                         onRequestScreenCapture = { requestScreenCaptureSafely() },
@@ -174,6 +213,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         overlayGrantedState.value = checkOverlayPermission()
+        lifecycleScope.launch {
+            AppUpdateManager.resumePendingInstallIfPermitted(this@MainActivity)
+        }
         if (prefs.isPaired()) {
             val refreshIntent = Intent(this, RemoteControlService::class.java).apply {
                 action = RemoteControlService.ACTION_REFRESH_PRESENCE
@@ -283,6 +325,9 @@ class MainActivity : ComponentActivity() {
 private fun PairingScreen(
     prefs: SecurePrefs,
     apiClient: AuraCastApiClient,
+    updateState: AppUpdateUiState,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onPairedSuccess: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -382,6 +427,15 @@ private fun PairingScreen(
                 color = TextMuted,
                 fontSize = 15.sp,
                 fontFamily = FontFamily.Monospace
+            )
+        }
+
+        if (updateState.hasUpdate || updateState.downloading || updateState.errorMessage != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            UpdateBannerCard(
+                updateState = updateState,
+                onInstallUpdate = onInstallUpdate,
+                onCheckUpdate = onCheckUpdate
             )
         }
 
@@ -548,6 +602,9 @@ private fun PairedStatusScreen(
     serviceState: TvServiceUiState,
     accessibilityEnabled: Boolean,
     overlayEnabled: Boolean,
+    updateState: AppUpdateUiState,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onRequestScreenCapture: () -> Unit,
@@ -594,21 +651,44 @@ private fun PairedStatusScreen(
                 )
             }
 
-            val unpairInteraction = remember { MutableInteractionSource() }
-            val unpairFocused by unpairInteraction.collectIsFocusedAsState()
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                val checkInteraction = remember { MutableInteractionSource() }
+                val checkFocused by checkInteraction.collectIsFocusedAsState()
 
-            OutlinedButton(
-                onClick = onUnpair,
-                interactionSource = unpairInteraction,
-                border = BorderStroke(if (unpairFocused) 3.dp else 1.dp, if (unpairFocused) TextPrimary else StatusRose),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusRose),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(
-                    text = "Putuskan Pairing",
-                    fontSize = 15.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
+                OutlinedButton(
+                    onClick = onCheckUpdate,
+                    enabled = !updateState.checking && !updateState.downloading,
+                    interactionSource = checkInteraction,
+                    border = BorderStroke(
+                        if (checkFocused) 3.dp else 1.dp,
+                        if (checkFocused) TextPrimary else BorderControl
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = if (updateState.checking) "Memeriksa..." else "Cek Update",
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+
+                val unpairInteraction = remember { MutableInteractionSource() }
+                val unpairFocused by unpairInteraction.collectIsFocusedAsState()
+
+                OutlinedButton(
+                    onClick = onUnpair,
+                    interactionSource = unpairInteraction,
+                    border = BorderStroke(if (unpairFocused) 3.dp else 1.dp, if (unpairFocused) TextPrimary else StatusRose),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusRose),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = "Putuskan Pairing",
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
             }
         }
 
@@ -620,6 +700,18 @@ private fun PairedStatusScreen(
                 .padding(vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (updateState.hasUpdate ||
+                updateState.downloading ||
+                !updateState.errorMessage.isNullOrBlank() ||
+                !updateState.statusMessage.isNullOrBlank()
+            ) {
+                UpdateBannerCard(
+                    updateState = updateState,
+                    onInstallUpdate = onInstallUpdate,
+                    onCheckUpdate = onCheckUpdate
+                )
+            }
+
             Text(
                 text = "Checklist Izin Wajib di Google TV (v${BuildConfig.VERSION_NAME} · API ${Build.VERSION.SDK_INT})",
                 color = TextSecondary,
@@ -747,6 +839,120 @@ private fun PermissionChecklistRow(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun UpdateBannerCard(
+    updateState: AppUpdateUiState,
+    onInstallUpdate: () -> Unit,
+    onCheckUpdate: () -> Unit
+) {
+    val isError = !updateState.errorMessage.isNullOrBlank()
+    val borderColor = when {
+        isError -> StatusRose
+        updateState.hasUpdate || updateState.downloading -> AccentCyan
+        else -> StatusEmerald
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(SurfaceElevated)
+            .border(1.5.dp, borderColor, RoundedCornerShape(16.dp))
+            .padding(18.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val heading = when {
+                updateState.downloading ->
+                    "Mengunduh Pembaruan AuraCast v${updateState.availableVersion ?: ""} (${updateState.downloadProgress}%)"
+                updateState.needsInstallPermission ->
+                    "Izin Pemasangan Diperlukan untuk v${updateState.availableVersion ?: ""}"
+                updateState.hasUpdate ->
+                    "Update Tersedia: AuraCast v${updateState.availableVersion ?: ""}"
+                isError -> "Gagal Memeriksa / Mengunduh Update"
+                else -> "Status Pembaruan Aplikasi"
+            }
+
+            Text(
+                text = heading,
+                color = TextPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            val detail = updateState.errorMessage
+                ?: updateState.statusMessage
+                ?: updateState.releaseNotes
+                ?: "Versi terbaru siap diunduh dan dipasang langsung dari TV tanpa browser."
+
+            Text(
+                text = detail,
+                color = if (isError) StatusRose else TextSecondary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp
+            )
+
+            if (updateState.downloading) {
+                LinearProgressIndicator(
+                    progress = { (updateState.downloadProgress / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                    color = AccentCyan,
+                    trackColor = BorderSubtle
+                )
+            }
+        }
+
+        val btnInteraction = remember { MutableInteractionSource() }
+        val btnFocused by btnInteraction.collectIsFocusedAsState()
+
+        if (updateState.hasUpdate || updateState.downloading) {
+            Button(
+                onClick = onInstallUpdate,
+                enabled = !updateState.downloading,
+                interactionSource = btnInteraction,
+                border = if (btnFocused) BorderStroke(3.dp, TextPrimary) else null,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentCyan,
+                    contentColor = AccentCyanInk
+                ),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                val label = when {
+                    updateState.downloading -> "Mengunduh ${updateState.downloadProgress}%"
+                    updateState.needsInstallPermission -> "Izinkan & Pasang"
+                    !updateState.readyApkPath.isNullOrBlank() -> "Pasang Sekarang"
+                    else -> "Unduh & Update"
+                }
+                Text(
+                    text = label,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        } else {
+            OutlinedButton(
+                onClick = onCheckUpdate,
+                enabled = !updateState.checking,
+                interactionSource = btnInteraction,
+                border = BorderStroke(if (btnFocused) 3.dp else 1.dp, if (btnFocused) TextPrimary else BorderControl),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    text = if (updateState.checking) "Memeriksa..." else "Periksa Lagi",
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
         }
     }
 }

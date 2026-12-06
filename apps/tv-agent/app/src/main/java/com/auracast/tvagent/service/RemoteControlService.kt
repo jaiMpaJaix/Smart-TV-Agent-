@@ -22,6 +22,7 @@ import com.auracast.tvagent.data.StreamQuality
 import com.auracast.tvagent.data.TvCommandMessage
 import com.auracast.tvagent.data.TvEventMessage
 import com.auracast.tvagent.data.UnauthorizedDeviceException
+import com.auracast.tvagent.update.AppUpdateManager
 import com.auracast.tvagent.webrtc.WebRTCManager
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.createSupabaseClient
@@ -78,6 +79,7 @@ class RemoteControlService : Service() {
     private var accessibilityObserverJob: Job? = null
     private var realtimeJob: Job? = null
     private var heartbeatJob: Job? = null
+    private var updateCheckJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -96,6 +98,12 @@ class RemoteControlService : Service() {
                     )
                 }
                 serviceScope.launch { publishPresence() }
+            },
+            onAsyncEvent = { event ->
+                serviceScope.launch {
+                    updateUiState { copy(lastEventMessage = event.message) }
+                    sendEventToWeb(event)
+                }
             }
         )
 
@@ -248,6 +256,21 @@ class RemoteControlService : Service() {
             heartbeatJob = serviceScope.launch {
                 runHeartbeatLoop()
             }
+        }
+        if (updateCheckJob?.isActive != true) {
+            updateCheckJob = serviceScope.launch {
+                runPeriodicUpdateCheck()
+            }
+        }
+    }
+
+    private suspend fun runPeriodicUpdateCheck() {
+        while (serviceScope.isActive && prefs.isPaired()) {
+            AppUpdateManager.checkForUpdate(prefs.webBaseUrl, manual = false)
+            if (AppUpdateManager.state.value.hasUpdate) {
+                updateNotification()
+            }
+            delay(6 * 60 * 60 * 1000L)
         }
     }
 
@@ -531,7 +554,10 @@ class RemoteControlService : Service() {
 
     private fun buildNotification(): Notification {
         val state = _uiState.value
+        val updateState = AppUpdateManager.state.value
         val contentText = when {
+            updateState.hasUpdate && !updateState.availableVersion.isNullOrBlank() ->
+                "Update AuraCast v${updateState.availableVersion} tersedia (buka aplikasi atau kirim dari HP)"
             state.streaming -> "Live View aktif (WebRTC streaming)"
             state.realtimeConnected && state.screenPermissionGranted ->
                 "Online · Siap remote & live view"
@@ -572,6 +598,7 @@ class RemoteControlService : Service() {
         signalFlowJob?.cancel()
         realtimeJob?.cancel()
         heartbeatJob?.cancel()
+        updateCheckJob?.cancel()
         webRTCManager.release()
         serviceScope.cancel()
         updateUiState {

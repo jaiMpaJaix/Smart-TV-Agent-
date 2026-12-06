@@ -18,6 +18,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -33,6 +34,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var loadingOverlay: LinearLayout
     private lateinit var offlineOverlay: LinearLayout
     private lateinit var offlineDetailText: TextView
+
+    private lateinit var updateBanner: LinearLayout
+    private lateinit var updateTitleText: TextView
+    private lateinit var updateDetailText: TextView
+    private lateinit var updateProgressBar: ProgressBar
+    private lateinit var updateActionButton: Button
+    private lateinit var updateDismissButton: Button
+    private lateinit var appUpdater: MobileAppUpdater
+    private var availableUpdate: MobileUpdateInfo? = null
 
     private var customFullscreenView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -56,6 +66,16 @@ class MainActivity : AppCompatActivity() {
         offlineOverlay = findViewById(R.id.offlineOverlay)
         offlineDetailText = findViewById(R.id.offlineDetailText)
 
+        updateBanner = findViewById(R.id.updateBanner)
+        updateTitleText = findViewById(R.id.updateTitleText)
+        updateDetailText = findViewById(R.id.updateDetailText)
+        updateProgressBar = findViewById(R.id.updateProgressBar)
+        updateActionButton = findViewById(R.id.updateActionButton)
+        updateDismissButton = findViewById(R.id.updateDismissButton)
+        appUpdater = MobileAppUpdater(applicationContext)
+
+        setupInAppUpdateBanner()
+
         findViewById<Button>(R.id.retryButton).setOnClickListener {
             offlineOverlay.visibility = View.GONE
             loadingOverlay.visibility = View.VISIBLE
@@ -75,6 +95,26 @@ class MainActivity : AppCompatActivity() {
         } else {
             loadInitialTarget(intent)
         }
+
+        checkForRemoteAppUpdate()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        appUpdater.resumePendingInstallIfPermitted(
+            onLaunchingInstaller = {
+                runOnUiThread {
+                    updateDetailText.text = "Membuka dialog Update Android..."
+                }
+            },
+            onError = { msg ->
+                runOnUiThread {
+                    updateActionButton.isEnabled = true
+                    updateActionButton.text = "Coba Lagi"
+                    updateDetailText.text = msg
+                }
+            }
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -99,9 +139,77 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        appUpdater.shutdown()
         exitFullscreenVideo()
         webView.destroy()
         super.onDestroy()
+    }
+
+    private fun setupInAppUpdateBanner() {
+        updateDismissButton.setOnClickListener {
+            updateBanner.visibility = View.GONE
+        }
+
+        updateActionButton.setOnClickListener {
+            val info = availableUpdate ?: return@setOnClickListener
+            updateActionButton.isEnabled = false
+            updateActionButton.text = "Mengunduh..."
+            updateProgressBar.visibility = View.VISIBLE
+            updateProgressBar.progress = 0
+            updateDetailText.text = "Mengunduh AuraCast Remote v${info.latestVersion}..."
+
+            appUpdater.startDownloadAndInstall(
+                info = info,
+                onProgress = { pct ->
+                    runOnUiThread {
+                        updateProgressBar.progress = pct
+                        updateActionButton.text = "Mengunduh $pct%"
+                    }
+                },
+                onNeedsPermission = {
+                    runOnUiThread {
+                        updateProgressBar.visibility = View.GONE
+                        updateActionButton.isEnabled = true
+                        updateActionButton.text = "Pasang Sekarang"
+                        updateDetailText.text =
+                            "Aktifkan izin Pasang aplikasi tidak dikenal untuk AuraCast satu kali, lalu kembali ke aplikasi."
+                    }
+                },
+                onLaunchingInstaller = {
+                    runOnUiThread {
+                        updateProgressBar.visibility = View.GONE
+                        updateActionButton.isEnabled = true
+                        updateActionButton.text = "Pasang Sekarang"
+                        updateDetailText.text =
+                            "Unduhan selesai. Pilih Update/Instal pada dialog Android."
+                    }
+                },
+                onError = { msg ->
+                    runOnUiThread {
+                        updateProgressBar.visibility = View.GONE
+                        updateActionButton.isEnabled = true
+                        updateActionButton.text = "Coba Lagi"
+                        updateDetailText.text = msg
+                    }
+                }
+            )
+        }
+    }
+
+    private fun checkForRemoteAppUpdate() {
+        if (baseWebUrl.isBlank()) return
+        appUpdater.checkForUpdate(baseWebUrl) { info ->
+            runOnUiThread {
+                availableUpdate = info
+                updateTitleText.text = "Update Aplikasi Remote v${info.latestVersion} Tersedia"
+                updateDetailText.text =
+                    "Versi terpasang: v${BuildConfig.VERSION_NAME}. ${info.notes}"
+                updateActionButton.isEnabled = true
+                updateActionButton.text = "Update Sekarang"
+                updateProgressBar.visibility = View.GONE
+                updateBanner.visibility = View.VISIBLE
+            }
+        }
     }
 
     private fun configureObsidianSystemBars() {
