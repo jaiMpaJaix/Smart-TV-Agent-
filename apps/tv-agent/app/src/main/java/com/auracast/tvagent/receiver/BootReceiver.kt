@@ -25,6 +25,10 @@ class BootReceiver : BroadcastReceiver() {
         val serviceIntent = Intent(context, RemoteControlService::class.java).apply {
             this.action = RemoteControlService.ACTION_START_HEADLESS
         }
-        ContextCompat.startForegroundService(context, serviceIntent)
+        try {
+            ContextCompat.startForegroundService(context, serviceIntent)
+        } catch (_: Exception) {
+            // Avoid boot crash if Android 12+ restricts background FGS start
+        }
     }
 }

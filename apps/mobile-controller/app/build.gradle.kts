@@ -26,11 +26,27 @@ android {
         applicationId = "com.auracast.remote"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.2.0"
+        versionCode = 3
+        versionName = "2.0.0"
 
         val webUrl = resolveConfig("AURACAST_WEB_URL")
         buildConfigField("String", "AURACAST_WEB_URL", "\"$webUrl\"")
+    }
+
+    signingConfigs {
+        create("release") {
+            val customPath = resolveConfig("AURACAST_KEYSTORE_PATH")
+            val keystoreFile = if (customPath.isNotBlank()) {
+                file(customPath)
+            } else {
+                rootProject.file("../signing/auracast-release.p12")
+            }
+            storeFile = keystoreFile
+            storeType = resolveConfig("AURACAST_KEYSTORE_TYPE", "PKCS12")
+            storePassword = resolveConfig("AURACAST_KEYSTORE_PASSWORD", "auracast2026")
+            keyAlias = resolveConfig("AURACAST_KEY_ALIAS", "auracast")
+            keyPassword = resolveConfig("AURACAST_KEY_PASSWORD", "auracast2026")
+        }
     }
 
     buildTypes {
@@ -40,8 +56,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Signed with debug keystore when release keystore is not configured so Android installs cleanly
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

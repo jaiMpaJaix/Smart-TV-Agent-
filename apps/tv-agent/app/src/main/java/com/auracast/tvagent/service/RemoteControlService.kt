@@ -54,6 +54,7 @@ data class TvServiceUiState(
     val running: Boolean = false,
     val realtimeConnected: Boolean = false,
     val screenPermissionGranted: Boolean = false,
+    val overlayPermissionGranted: Boolean = false,
     val streaming: Boolean = false,
     val deviceName: String = "Google TV",
     val autoSkipEnabled: Boolean = true,
@@ -72,6 +73,9 @@ class RemoteControlService : Service() {
 
     private var supabaseClient: SupabaseClient? = null
     private var realtimeChannel: RealtimeChannel? = null
+    private var commandFlowJob: Job? = null
+    private var signalFlowJob: Job? = null
+    private var accessibilityObserverJob: Job? = null
     private var realtimeJob: Job? = null
     private var heartbeatJob: Job? = null
 
@@ -86,7 +90,10 @@ class RemoteControlService : Service() {
             prefs = prefs,
             onConfigChanged = {
                 updateUiState {
-                    copy(autoSkipEnabled = prefs.autoSkipEnabled)
+                    copy(
+                        autoSkipEnabled = prefs.autoSkipEnabled,
+                        overlayPermissionGranted = commandDispatcher.canDrawOverlays()
+                    )
                 }
                 serviceScope.launch { publishPresence() }
             }
@@ -129,6 +136,13 @@ class RemoteControlService : Service() {
             }
         }
 
+        // Immediately sync Presence whenever Accessibility Service connects or disconnects
+        accessibilityObserverJob = AuraCastAccessibilityService.isConnected
+            .onEach {
+                serviceScope.launch { publishPresence() }
+            }
+            .launchIn(serviceScope)
+
         createNotificationChannel()
     }
 
@@ -137,6 +151,14 @@ class RemoteControlService : Service() {
             ACTION_STOP -> {
                 stopSelf()
                 return START_NOT_STICKY
+            }
+
+            ACTION_REFRESH_PRESENCE -> {
+                updateUiState {
+                    copy(overlayPermissionGranted = commandDispatcher.canDrawOverlays())
+                }
+                serviceScope.launch { publishPresence() }
+                return START_STICKY
             }
 
             ACTION_UPDATE_MEDIA_PROJECTION -> {
@@ -152,6 +174,7 @@ class RemoteControlService : Service() {
                     copy(
                         running = true,
                         screenPermissionGranted = data != null,
+                        overlayPermissionGranted = commandDispatcher.canDrawOverlays(),
                         deviceName = prefs.deviceName,
                         autoSkipEnabled = prefs.autoSkipEnabled,
                         unpairedRemotely = false
@@ -172,6 +195,7 @@ class RemoteControlService : Service() {
                     copy(
                         running = true,
                         screenPermissionGranted = webRTCManager.hasScreenPermission(),
+                        overlayPermissionGranted = commandDispatcher.canDrawOverlays(),
                         deviceName = prefs.deviceName,
                         autoSkipEnabled = prefs.autoSkipEnabled,
                         unpairedRemotely = false
@@ -185,16 +209,32 @@ class RemoteControlService : Service() {
 
     private fun promoteForeground(includeMediaProjection: Boolean) {
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val fgsType = if (includeMediaProjection) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val fgsType = if (includeMediaProjection) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                }
+                startForeground(NOTIFICATION_ID, notification, fgsType)
             } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                startForeground(NOTIFICATION_ID, notification)
             }
-            startForeground(NOTIFICATION_ID, notification, fgsType)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        } catch (_: Exception) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+            } catch (_: Exception) {
+                // Ignore if OS denies foreground transition transiently
+            }
         }
     }
 
@@ -225,6 +265,8 @@ class RemoteControlService : Service() {
 
         while (serviceScope.isActive && prefs.isPaired()) {
             try {
+                disconnectRealtimeChannel()
+
                 val client = supabaseClient ?: createSupabaseClient(
                     supabaseUrl = supabaseUrl,
                     supabaseKey = supabaseAnonKey
@@ -235,11 +277,11 @@ class RemoteControlService : Service() {
                 val channel = client.channel("tv-session:$deviceId")
                 realtimeChannel = channel
 
-                channel.broadcastFlow<JsonObject>(event = "command")
+                commandFlowJob = channel.broadcastFlow<JsonObject>(event = "command")
                     .onEach { raw -> handleIncomingCommandJson(raw) }
                     .launchIn(serviceScope)
 
-                channel.broadcastFlow<JsonObject>(event = "signal")
+                signalFlowJob = channel.broadcastFlow<JsonObject>(event = "signal")
                     .onEach { raw -> handleIncomingSignalJson(raw) }
                     .launchIn(serviceScope)
 
@@ -248,16 +290,28 @@ class RemoteControlService : Service() {
                 updateNotification()
                 publishPresence()
 
-                // Keep presence fresh periodically while connected
+                var consecutiveFailures = 0
                 while (serviceScope.isActive && prefs.isPaired()) {
-                    delay(30_000L)
-                    publishPresence()
+                    delay(20_000L)
+                    val channelStateName = runCatching { channel.status.value.name }.getOrDefault("SUBSCRIBED")
+                    if (channelStateName != "SUBSCRIBED") {
+                        throw IllegalStateException("Channel Realtime terputus ($channelStateName)")
+                    }
+                    val tracked = publishPresence()
+                    if (tracked) {
+                        consecutiveFailures = 0
+                    } else {
+                        consecutiveFailures += 1
+                        if (consecutiveFailures >= 2) {
+                            throw IllegalStateException("Presence heartbeat gagal berturut-turut")
+                        }
+                    }
                 }
             } catch (_: Exception) {
                 updateUiState { copy(realtimeConnected = false) }
                 updateNotification()
                 disconnectRealtimeChannel()
-                delay(5_000L)
+                delay(4_000L)
             }
         }
     }
@@ -284,7 +338,8 @@ class RemoteControlService : Service() {
                 updateUiState {
                     copy(
                         deviceName = resp.name,
-                        autoSkipEnabled = resp.autoSkipEnabled
+                        autoSkipEnabled = resp.autoSkipEnabled,
+                        overlayPermissionGranted = commandDispatcher.canDrawOverlays()
                     )
                 }
             }.onFailure { err ->
@@ -367,7 +422,7 @@ class RemoteControlService : Service() {
                         sendEventToWeb(
                             TvEventMessage(
                                 type = "ERROR",
-                                message = "Gagal memulai stream tangkapan layar di TV."
+                                message = "Gagal memulai stream tangkapan layar di TV. Jika Android 14+, izinkan ulang Rekam Layar di aplikasi TV."
                             )
                         )
                     }
@@ -400,9 +455,9 @@ class RemoteControlService : Service() {
         }
     }
 
-    private suspend fun publishPresence() {
-        val channel = realtimeChannel ?: return
-        try {
+    private suspend fun publishPresence(): Boolean {
+        val channel = realtimeChannel ?: return false
+        return try {
             channel.track(
                 buildJsonObject {
                     put("role", "tv")
@@ -410,12 +465,15 @@ class RemoteControlService : Service() {
                     put("screen_ready", webRTCManager.hasScreenPermission())
                     put("auto_skip", prefs.autoSkipEnabled)
                     put("accessibility_ready", AuraCastAccessibilityService.instance != null)
+                    put("overlay_ready", commandDispatcher.canDrawOverlays())
                     put("android_sdk", Build.VERSION.SDK_INT)
+                    put("android_release", Build.VERSION.RELEASE ?: "")
                     put("app_version", BuildConfig.VERSION_NAME)
                 }
             )
+            true
         } catch (_: Exception) {
-            // Will retry on next loop cycle
+            false
         }
     }
 
@@ -443,6 +501,11 @@ class RemoteControlService : Service() {
     }
 
     private suspend fun disconnectRealtimeChannel() {
+        commandFlowJob?.cancel()
+        commandFlowJob = null
+        signalFlowJob?.cancel()
+        signalFlowJob = null
+
         val ch = realtimeChannel
         realtimeChannel = null
         if (ch != null) {
@@ -455,7 +518,7 @@ class RemoteControlService : Service() {
     }
 
     private fun createNotificationChannel() {
-        val manager = getSystemService(NotificationManager::class.java)
+        val manager = getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
             "AuraCast Remote Service",
@@ -473,7 +536,7 @@ class RemoteControlService : Service() {
             state.realtimeConnected && state.screenPermissionGranted ->
                 "Online · Siap remote & live view"
             state.realtimeConnected ->
-                "Mode Perintah Aktif (Tangkapan layar belum diizinkan)"
+                "Mode Perintah Aktif (v${BuildConfig.VERSION_NAME})"
             else -> "Menghubungkan ke server AuraCast..."
         }
 
@@ -494,12 +557,19 @@ class RemoteControlService : Service() {
     }
 
     private fun updateNotification() {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification())
+        try {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            manager.notify(NOTIFICATION_ID, buildNotification())
+        } catch (_: Exception) {
+            // Ignore notification manager errors
+        }
     }
 
     override fun onDestroy() {
         AuraCastAccessibilityService.onAdSkippedCallback = null
+        accessibilityObserverJob?.cancel()
+        commandFlowJob?.cancel()
+        signalFlowJob?.cancel()
         realtimeJob?.cancel()
         heartbeatJob?.cancel()
         webRTCManager.release()
@@ -523,6 +593,7 @@ class RemoteControlService : Service() {
     companion object {
         const val ACTION_START_HEADLESS = "com.auracast.tvagent.ACTION_START_HEADLESS"
         const val ACTION_UPDATE_MEDIA_PROJECTION = "com.auracast.tvagent.ACTION_UPDATE_MEDIA_PROJECTION"
+        const val ACTION_REFRESH_PRESENCE = "com.auracast.tvagent.ACTION_REFRESH_PRESENCE"
         const val ACTION_STOP = "com.auracast.tvagent.ACTION_STOP"
         const val EXTRA_MEDIA_PROJECTION_DATA = "extra_media_projection_data"
 

@@ -2,27 +2,35 @@
 
 import { useState, type FormEvent } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  FastForward,
   Home,
   Layers,
+  Loader2,
+  Play,
+  Rewind,
   Search,
   Send,
   SkipForward,
+  Tv,
   Volume1,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { GlassButton } from "@/components/glass/GlassButton";
+import type { YouTubeVideoResult } from "@/app/api/youtube/search/route";
 import type { CommandAction, RemoteKey } from "@/types/protocol";
 
 interface TactileDPadProps {
   onSendKey: (action: CommandAction, key: RemoteKey) => void;
   onSendText: (text: string) => void;
-  onSearchYouTube: (query: string) => void;
+  onSearchYouTubeOnTv: (query: string) => void;
+  onPlayVideoUrl: (url: string, title?: string) => void;
   onManualSkipAd: () => void;
   disabled?: boolean;
 }
@@ -43,11 +51,17 @@ function triggerHaptic() {
 export function TactileDPad({
   onSendKey,
   onSendText,
-  onSearchYouTube,
+  onSearchYouTubeOnTv,
+  onPlayVideoUrl,
   onManualSkipAd,
   disabled = false,
 }: TactileDPadProps) {
   const [textInput, setTextInput] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchResults, setSearchResults] = useState<YouTubeVideoResult[]>([]);
+  const [lastQuery, setLastQuery] = useState<string | null>(null);
+
   const trimmedInput = textInput.trim();
 
   function pressKey(action: CommandAction, key: RemoteKey) {
@@ -55,12 +69,48 @@ export function TactileDPad({
     onSendKey(action, key);
   }
 
-  function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleLiveYouTubeSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!trimmedInput) return;
+    if (trimmedInput.length < 2) {
+      setSearchError("Ketik minimal 2 karakter untuk mencari video.");
+      return;
+    }
+
     triggerHaptic();
-    onSearchYouTube(trimmedInput);
-    setTextInput("");
+    setSearching(true);
+    setSearchError(null);
+    setLastQuery(trimmedInput);
+
+    try {
+      const res = await fetch(
+        `/api/youtube/search?q=${encodeURIComponent(trimmedInput)}`,
+        { cache: "no-store" }
+      );
+      const data = (await res.json()) as {
+        videos?: YouTubeVideoResult[];
+        error?: string;
+      };
+
+      if (!res.ok) {
+        setSearchError(data.error ?? "Gagal mencari video YouTube.");
+        setSearchResults([]);
+        return;
+      }
+
+      const items = Array.isArray(data.videos) ? data.videos : [];
+      setSearchResults(items);
+      if (items.length === 0) {
+        setSearchError(
+          "Video tidak ditemukan. Coba kata kunci lain atau tekan Cari di Layar TV."
+        );
+      }
+    } catch {
+      setSearchError(
+        "Koneksi pencarian terganggu. Coba lagi atau gunakan Cari di Layar TV."
+      );
+    } finally {
+      setSearching(false);
+    }
   }
 
   function handleInjectText() {
@@ -70,9 +120,20 @@ export function TactileDPad({
     setTextInput("");
   }
 
+  function handleSearchDirectlyOnTv() {
+    if (!trimmedInput) return;
+    triggerHaptic();
+    onSearchYouTubeOnTv(trimmedInput);
+  }
+
   function handleSkipAdClick() {
     triggerHaptic();
     onManualSkipAd();
+  }
+
+  function handleSelectVideo(video: YouTubeVideoResult) {
+    triggerHaptic();
+    onPlayVideoUrl(video.watchUrl, video.title);
   }
 
   return (
@@ -177,6 +238,46 @@ export function TactileDPad({
         </GlassButton>
       </div>
 
+      {/* Native Android Media Transport (works inside YouTube TV on ALL Android TV 10-14) */}
+      <div
+        role="group"
+        aria-label="Kontrol pemutar media YouTube TV"
+        className="grid grid-cols-4 gap-2"
+      >
+        <GlassButton
+          variant="secondary"
+          disabled={disabled}
+          onClick={() => pressKey("MEDIA_KEY", "REWIND")}
+          aria-label="Mundur video"
+          className="px-2 text-xs"
+        >
+          <Rewind className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="sr-only">Mundur</span>
+        </GlassButton>
+
+        <GlassButton
+          variant="secondary"
+          disabled={disabled}
+          onClick={() => pressKey("MEDIA_KEY", "PLAY_PAUSE")}
+          aria-label="Putar atau jeda video"
+          className="col-span-2 px-2 text-xs"
+        >
+          <Play className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+          <span>Putar / Jeda</span>
+        </GlassButton>
+
+        <GlassButton
+          variant="secondary"
+          disabled={disabled}
+          onClick={() => pressKey("MEDIA_KEY", "FAST_FORWARD")}
+          aria-label="Maju cepat video"
+          className="px-2 text-xs"
+        >
+          <FastForward className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="sr-only">Maju</span>
+        </GlassButton>
+      </div>
+
       {/* Volume Controls */}
       <div
         role="group"
@@ -226,61 +327,148 @@ export function TactileDPad({
         aria-label="Lewati iklan YouTube sekarang di TV"
         className="text-xs sm:text-sm"
       >
-        <SkipForward className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+        <SkipForward
+          className="h-4 w-4 shrink-0 text-[#38bdf8]"
+          aria-hidden="true"
+        />
         <span>Lewati Iklan YouTube Sekarang</span>
       </GlassButton>
 
-      {/* YouTube TV Search & Direct Text Injection */}
-      <form
-        onSubmit={handleSearchSubmit}
-        className="space-y-2.5 border-t border-[#242836] pt-5"
-      >
-        <label
-          htmlFor="tv-text-input"
-          className="block text-sm font-medium text-[#f4f6fa]"
-        >
-          Cari di YouTube TV atau ketik teks
-        </label>
-        <p className="text-xs leading-relaxed text-[#8e97ab]">
-          Pilih Cari di YouTube TV untuk langsung membuka hasil pencarian di
-          layar TV, atau Ketik ke Input TV saat kolom teks di TV sedang terbuka.
-        </p>
-        <input
-          id="tv-text-input"
-          type="text"
-          value={textInput}
-          onChange={(e) => setTextInput(e.target.value)}
-          placeholder="Contoh: pengajian terbaru"
-          enterKeyHint="search"
-          disabled={disabled}
-          className="ac-input w-full"
-        />
-        <div className="grid grid-cols-1 gap-2 pt-0.5 sm:grid-cols-2">
-          <GlassButton
-            type="submit"
-            variant="primary"
-            fullWidth
-            disabled={disabled || !trimmedInput}
-            aria-label="Cari kata kunci langsung di YouTube TV"
-            className="text-xs sm:text-sm"
+      {/* Live YouTube Search (tap result to play instantly on TV) + Direct TV Text Input */}
+      <div className="space-y-3 border-t border-[#242836] pt-5">
+        <form onSubmit={(e) => void handleLiveYouTubeSearch(e)} className="space-y-2.5">
+          <label
+            htmlFor="tv-text-input"
+            className="block text-sm font-medium text-[#f4f6fa]"
           >
-            <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Cari di YouTube TV</span>
-          </GlassButton>
-          <GlassButton
-            type="button"
-            variant="secondary"
-            fullWidth
-            disabled={disabled || !trimmedInput}
-            onClick={handleInjectText}
-            aria-label="Ketik teks ke kolom input aktif di TV"
-            className="text-xs sm:text-sm"
+            Cari &amp; Putar Video YouTube di TV
+          </label>
+          <p className="text-xs leading-relaxed text-[#8e97ab]">
+            Cari judul video di sini lalu tap hasilnya untuk langsung diputar di
+            YouTube TV. Bisa juga kirim teks ke kolom pencarian TV.
+          </p>
+
+          <div className="flex gap-2">
+            <input
+              id="tv-text-input"
+              type="text"
+              value={textInput}
+              onChange={(e) => {
+                setTextInput(e.target.value);
+                if (searchError) setSearchError(null);
+              }}
+              placeholder="Contoh: pengajian terbaru"
+              enterKeyHint="search"
+              className="ac-input min-w-0 flex-1"
+            />
+            <GlassButton
+              type="submit"
+              variant="primary"
+              disabled={searching || trimmedInput.length < 2}
+              aria-label="Cari video YouTube"
+              className="shrink-0 px-3.5 text-xs sm:text-sm"
+            >
+              {searching ? (
+                <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
+              ) : (
+                <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+              )}
+              <span>Cari</span>
+            </GlassButton>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <GlassButton
+              type="button"
+              variant="secondary"
+              fullWidth
+              disabled={disabled || !trimmedInput}
+              onClick={handleInjectText}
+              aria-label="Ketik teks ke kolom input aktif di TV"
+              className="text-xs"
+            >
+              <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Ketik ke Input TV</span>
+            </GlassButton>
+            <GlassButton
+              type="button"
+              variant="secondary"
+              fullWidth
+              disabled={disabled || !trimmedInput}
+              onClick={handleSearchDirectlyOnTv}
+              aria-label="Buka pencarian langsung di layar TV"
+              className="text-xs"
+            >
+              <Tv className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Cari di Layar TV</span>
+            </GlassButton>
+          </div>
+        </form>
+
+        {searchError ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-[#8a6116] bg-[#241b0b] p-3 text-xs text-[#fcd34d]"
           >
-            <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Ketik ke Input TV</span>
-          </GlassButton>
-        </div>
-      </form>
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{searchError}</span>
+          </div>
+        ) : null}
+
+        {searchResults.length > 0 ? (
+          <div className="space-y-2 pt-1">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-[#a8b0c2]">
+                Hasil untuk &ldquo;{lastQuery}&rdquo; (tap untuk putar di TV)
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearchResults([])}
+                className="inline-flex min-h-[44px] items-center rounded-lg px-2 text-xs text-[#8e97ab] hover:text-[#f4f6fa]"
+              >
+                Bersihkan
+              </button>
+            </div>
+
+            <ul className="max-h-80 space-y-2 overflow-y-auto pr-0.5">
+              {searchResults.map((video) => (
+                <li key={video.videoId}>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => handleSelectVideo(video)}
+                    className="flex w-full min-h-[68px] items-center gap-3 rounded-xl border border-[#242836] bg-[#0c0d12] p-2 text-left transition-colors hover:border-[#38bdf8] hover:bg-[#151822] disabled:opacity-50"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={video.thumbnail}
+                      alt={video.title}
+                      width={96}
+                      height={54}
+                      loading="lazy"
+                      decoding="async"
+                      className="h-[54px] w-24 shrink-0 rounded-lg bg-[#191b24] object-cover"
+                    />
+                    <span className="min-w-0 flex-1 space-y-1">
+                      <span className="line-clamp-2 block text-xs font-semibold leading-snug text-[#f4f6fa]">
+                        {video.title}
+                      </span>
+                      <span className="block truncate text-[11px] text-[#8e97ab]">
+                        {video.channel}
+                        {video.duration ? ` · ${video.duration}` : ""}
+                      </span>
+                    </span>
+                    <Play
+                      className="h-4 w-4 shrink-0 text-[#38bdf8]"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

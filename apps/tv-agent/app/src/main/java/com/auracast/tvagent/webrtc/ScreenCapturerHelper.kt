@@ -56,22 +56,30 @@ class ScreenCapturerHelper(
             }
         }
 
-        val capturer = ScreenCapturerAndroid(Intent(data), callback)
-        val helper = SurfaceTextureHelper.create("AuraCastCaptureThread", eglBase.eglBaseContext)
-        val source = factory.createVideoSource(true)
-        capturer.initialize(helper, context.applicationContext, source.capturerObserver)
-        capturer.startCapture(safeWidth, safeHeight, safeFps)
+        return try {
+            val capturer = ScreenCapturerAndroid(Intent(data), callback)
+            val helper = SurfaceTextureHelper.create("AuraCastCaptureThread", eglBase.eglBaseContext)
+            val source = factory.createVideoSource(true)
+            capturer.initialize(helper, context.applicationContext, source.capturerObserver)
+            capturer.startCapture(safeWidth, safeHeight, safeFps)
 
-        val track = factory.createVideoTrack("auracast_screen_v0", source).apply {
-            setEnabled(true)
+            val track = factory.createVideoTrack("auracast_screen_v0", source).apply {
+                setEnabled(true)
+            }
+
+            screenCapturer = capturer
+            surfaceTextureHelper = helper
+            videoSource = source
+            videoTrack = track
+
+            track
+        } catch (_: Throwable) {
+            // Android 14+ forbids reusing a consumed MediaProjection token. Revoke cleanly instead of crashing.
+            projectionIntent = null
+            stopCapture()
+            onProjectionRevoked()
+            null
         }
-
-        screenCapturer = capturer
-        surfaceTextureHelper = helper
-        videoSource = source
-        videoTrack = track
-
-        return track
     }
 
     fun stopCapture() {

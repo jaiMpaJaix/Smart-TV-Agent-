@@ -149,6 +149,11 @@ export function RemoteDeviceWorkspace({
       ? presence.autoSkip
       : device.auto_skip_enabled;
 
+  const isLegacyTvAgent =
+    presence.online &&
+    presence.appVersion !== null &&
+    presence.appVersion.startsWith("1.");
+
   const latestAlertEvent =
     events[0] &&
     (events[0].type === "PERMISSION_REQUIRED" || events[0].type === "ERROR") &&
@@ -214,6 +219,17 @@ export function RemoteDeviceWorkspace({
       setError(result.error);
     } else {
       setFeedback("Perintah lewati iklan dikirim ke TV.");
+    }
+  }
+
+  async function handleDiagnoseTv() {
+    bumpActivity();
+    setError(null);
+    const result = await sendCommand("DIAGNOSE", {});
+    if (!result.ok && result.error) {
+      setError(result.error);
+    } else {
+      setFeedback("Permintaan diagnosa dikirim ke TV. Lihat hasil di Log Respons TV Agent.");
     }
   }
 
@@ -419,6 +435,9 @@ export function RemoteDeviceWorkspace({
             {presence.online && presence.appVersion
               ? ` · TV Agent v${presence.appVersion}`
               : ""}
+            {presence.online && presence.androidRelease
+              ? ` (Android ${presence.androidRelease})`
+              : ""}
             {adsSkippedCount > 0
               ? ` · ${adsSkippedCount} iklan dilewati sesi ini`
               : ""}
@@ -483,6 +502,25 @@ export function RemoteDeviceWorkspace({
         </GlassCard>
       ) : null}
 
+      {isLegacyTvAgent ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-[#c93b5a] bg-[#261018] p-3.5 text-xs leading-relaxed text-[#fda4af]"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <div className="min-w-0 space-y-1">
+            <p className="font-semibold text-[#fecdd3]">
+              TV masih memakai AuraCast v{presence.appVersion} (versi lama)
+            </p>
+            <p>
+              Hapus (Uninstall) AuraCast lama di Google TV satu kali, lalu instal
+              APK TV Agent v2.0.0 agar D-Pad, putar tautan YouTube, pencarian,
+              dan Auto-Skip iklan berjalan penuh.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
       {presence.online && presence.accessibilityReady === false ? (
         <div
           role="alert"
@@ -497,6 +535,25 @@ export function RemoteDeviceWorkspace({
               Buka Setelan Google TV &gt; Sistem &gt; Aksesibilitas &gt;
               Layanan, lalu aktifkan AuraCast Kontrol TV &amp; Auto-Skip agar
               tombol D-Pad, OK, Kembali, dan Auto-Skip iklan berfungsi.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {presence.online && presence.overlayReady === false ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-[#8a6116] bg-[#241b0b] p-3.5 text-xs leading-relaxed text-[#fcd34d]"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <div className="min-w-0 space-y-1">
+            <p className="font-semibold text-[#fde68a]">
+              Izin Tampilkan di Atas Aplikasi Lain (Overlay) di TV belum aktif
+            </p>
+            <p>
+              Buka aplikasi AuraCast di Google TV lalu klik Aktifkan Overlay
+              agar tautan YouTube, hasil pencarian video, dan aplikasi TV dari
+              HP selalu terbuka instan dari latar belakang.
             </p>
           </div>
         </div>
@@ -594,10 +651,20 @@ export function RemoteDeviceWorkspace({
 
           {/* Live Event Log from TV Agent (real events only) */}
           <GlassCard variant="muted" className="p-4 sm:p-5">
-            <div className="flex items-center justify-between gap-2 border-b border-[#242836] pb-3">
-              <h2 className="text-sm font-semibold text-[#f4f6fa]">
-                Log Respons TV Agent
-              </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242836] pb-3">
+              <div className="flex items-center gap-2.5">
+                <h2 className="text-sm font-semibold text-[#f4f6fa]">
+                  Log Respons TV Agent
+                </h2>
+                <button
+                  type="button"
+                  disabled={channelState !== "connected"}
+                  onClick={() => void handleDiagnoseTv()}
+                  className="inline-flex min-h-[44px] items-center rounded-lg border border-[#636b80] bg-[#191b24] px-3 text-xs font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3] disabled:opacity-50"
+                >
+                  Cek Status TV
+                </button>
+              </div>
               <span className="font-mono text-xs text-[#8e97ab]">
                 Channel:{" "}
                 {channelState === "connected"
@@ -738,7 +805,8 @@ export function RemoteDeviceWorkspace({
               <TactileDPad
                 onSendKey={(action, key) => void handleSendKey(action, key)}
                 onSendText={(text) => void handleSendText(text)}
-                onSearchYouTube={(query) => void handleSearchYouTube(query)}
+                onSearchYouTubeOnTv={(query) => void handleSearchYouTube(query)}
+                onPlayVideoUrl={(url, title) => void handleLaunchUrl(url, title)}
                 onManualSkipAd={() => void handleManualSkipAd()}
                 disabled={channelState !== "connected"}
               />

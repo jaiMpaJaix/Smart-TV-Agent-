@@ -42,9 +42,11 @@ class WebRTCManager(
     private val onProjectionRevoked: () -> Unit
 ) {
 
-    private val eglBase: EglBase = EglBase.create()
-    private val peerConnectionFactory: PeerConnectionFactory
-    private val capturerHelper: ScreenCapturerHelper
+    @Volatile
+    private var projectionIntent: Intent? = null
+    private var eglBase: EglBase? = null
+    private var peerConnectionFactory: PeerConnectionFactory? = null
+    private var capturerHelper: ScreenCapturerHelper? = null
 
     private var peerConnection: PeerConnection? = null
     private var controlDataChannel: DataChannel? = null
@@ -54,36 +56,50 @@ class WebRTCManager(
     @Volatile
     private var remoteDescriptionSet = false
 
-    init {
-        PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
-                .setEnableInternalTracer(false)
-                .createInitializationOptions()
-        )
+    @Synchronized
+    private fun ensureWebRtcInitialized(): Boolean {
+        if (peerConnectionFactory != null && eglBase != null && capturerHelper != null) {
+            return true
+        }
+        return try {
+            val egl = EglBase.create()
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                    .setEnableInternalTracer(false)
+                    .createInitializationOptions()
+            )
+            val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
+            val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
+            val factory = PeerConnectionFactory.builder()
+                .setVideoEncoderFactory(encoderFactory)
+                .setVideoDecoderFactory(decoderFactory)
+                .createPeerConnectionFactory()
+            val helper = ScreenCapturerHelper(
+                context = context.applicationContext,
+                eglBase = egl,
+                onProjectionRevoked = {
+                    projectionIntent = null
+                    stopStream()
+                    onProjectionRevoked()
+                }
+            )
+            projectionIntent?.let { helper.setMediaProjectionIntent(it) }
 
-        val encoderFactory = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
-        val decoderFactory = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
-
-        peerConnectionFactory = PeerConnectionFactory.builder()
-            .setVideoEncoderFactory(encoderFactory)
-            .setVideoDecoderFactory(decoderFactory)
-            .createPeerConnectionFactory()
-
-        capturerHelper = ScreenCapturerHelper(
-            context = context.applicationContext,
-            eglBase = eglBase,
-            onProjectionRevoked = {
-                stopStream()
-                onProjectionRevoked()
-            }
-        )
+            eglBase = egl
+            peerConnectionFactory = factory
+            capturerHelper = helper
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun setMediaProjectionIntent(data: Intent?) {
-        capturerHelper.setMediaProjectionIntent(data)
+        projectionIntent = data?.let { Intent(it) }
+        capturerHelper?.setMediaProjectionIntent(data)
     }
 
-    fun hasScreenPermission(): Boolean = capturerHelper.hasProjectionPermission()
+    fun hasScreenPermission(): Boolean = projectionIntent != null
 
     fun isDataChannelOpen(): Boolean =
         controlDataChannel?.state() == DataChannel.State.OPEN
@@ -104,9 +120,11 @@ class WebRTCManager(
         quality: StreamQuality,
         iceServerDtos: List<IceServerDto>
     ): Boolean {
-        if (!capturerHelper.hasProjectionPermission()) {
+        if (!hasScreenPermission() || !ensureWebRtcInitialized()) {
             return false
         }
+        val factory = peerConnectionFactory ?: return false
+        val helper = capturerHelper ?: return false
 
         stopStream()
         activeSessionId = sessionId
@@ -119,7 +137,7 @@ class WebRTCManager(
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
 
-        val pc = peerConnectionFactory.createPeerConnection(
+        val pc = factory.createPeerConnection(
             rtcConfig,
             object : PeerConnection.Observer {
                 override fun onIceCandidate(candidate: IceCandidate?) {
@@ -203,8 +221,8 @@ class WebRTCManager(
         controlDataChannel = dc
 
         // Attach on-demand MediaProjection video track
-        val videoTrack = capturerHelper.startCapture(
-            factory = peerConnectionFactory,
+        val videoTrack = helper.startCapture(
+            factory = factory,
             width = quality.width,
             height = quality.height,
             fps = quality.fps
@@ -288,7 +306,7 @@ class WebRTCManager(
         pendingIceCandidates.clear()
         activeSessionId = null
 
-        capturerHelper.stopCapture()
+        capturerHelper?.stopCapture()
 
         try {
             controlDataChannel?.unregisterObserver()
@@ -313,15 +331,18 @@ class WebRTCManager(
     fun release() {
         stopStream()
         try {
-            peerConnectionFactory.dispose()
+            peerConnectionFactory?.dispose()
         } catch (_: Exception) {
             // Ignore
         }
+        peerConnectionFactory = null
+        capturerHelper = null
         try {
-            eglBase.release()
+            eglBase?.release()
         } catch (_: Exception) {
             // Ignore
         }
+        eglBase = null
     }
 
     private fun toWebRtcIceServers(dtos: List<IceServerDto>): List<PeerConnection.IceServer> {

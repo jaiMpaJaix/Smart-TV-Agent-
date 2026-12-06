@@ -114,6 +114,14 @@ class MainActivity : AppCompatActivity() {
     private fun configureWebView() {
         webView.setBackgroundColor(Color.parseColor("#07070A"))
 
+        // Clear stale WebView cache automatically after upgrading APK version
+        val appPrefs = getSharedPreferences("auracast_remote_meta", MODE_PRIVATE)
+        val lastVersionCode = appPrefs.getInt("last_version_code", 0)
+        if (lastVersionCode != BuildConfig.VERSION_CODE) {
+            webView.clearCache(true)
+            appPrefs.edit().putInt("last_version_code", BuildConfig.VERSION_CODE).apply()
+        }
+
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(webView, true)
@@ -261,9 +269,11 @@ class MainActivity : AppCompatActivity() {
         if (incomingIntent == null || baseWebUrl.isBlank()) return null
 
         // Handle Android Share Sheet (e.g., Share from YouTube app -> AuraCast Remote)
-        if (incomingIntent.action == Intent.ACTION_SEND && incomingIntent.type == "text/plain") {
+        if (incomingIntent.action == Intent.ACTION_SEND &&
+            incomingIntent.type?.startsWith("text/") == true
+        ) {
             val sharedText = incomingIntent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-            val match = URL_REGEX.find(sharedText)?.value
+            val match = URL_REGEX.find(sharedText)?.value?.trimEnd('.', ',', ';', ')', ']')
             if (!match.isNullOrBlank()) {
                 return "$baseWebUrl/dashboard?share_url=${Uri.encode(match)}"
             }
@@ -291,7 +301,11 @@ class MainActivity : AppCompatActivity() {
                 .build()
             customTabs.launchUrl(this, uri)
         } catch (_: Exception) {
-            startActivity(Intent(Intent.ACTION_VIEW, uri))
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, uri))
+            } catch (_: Exception) {
+                // Ignore if no browser handler is installed
+            }
         }
     }
 

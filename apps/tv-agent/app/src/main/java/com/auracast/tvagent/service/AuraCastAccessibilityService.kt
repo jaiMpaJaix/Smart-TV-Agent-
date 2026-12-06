@@ -152,6 +152,27 @@ class AuraCastAccessibilityService : AccessibilityService() {
             scanAndSkipYouTubeAd(manual = true)
         }
 
+    suspend fun inspectCurrentScreen(): String = withContext(Dispatchers.Main) {
+        val roots = collectRootNodes()
+        val pkg = roots.firstOrNull()?.packageName?.toString()
+            ?: currentForegroundPackage.ifBlank { "tidak diketahui" }
+        val focused = findFocusedNode(roots)
+        var nodeCount = 0
+        for (root in roots) {
+            countNodes(root, depth = 0) { nodeCount += 1 }
+        }
+        "App aktif: $pkg | Jendela: ${roots.size} | Elemen: $nodeCount | Fokus: ${if (focused != null) "ada" else "kosong"}"
+    }
+
+    private fun countNodes(node: AccessibilityNodeInfo, depth: Int, onVisit: () -> Unit) {
+        if (depth > MAX_TREE_DEPTH) return
+        onVisit()
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            countNodes(child, depth + 1, onVisit)
+        }
+    }
+
     private fun collectRootNodes(): List<AccessibilityNodeInfo> {
         val roots = mutableListOf<AccessibilityNodeInfo>()
         try {
@@ -452,7 +473,12 @@ class AuraCastAccessibilityService : AccessibilityService() {
                 return@withContext true to "Gestur arah $key dieksekusi"
             }
 
-            false to "Navigasi $key tidak didukung oleh aplikasi aktif ini."
+            val activePkg = root.packageName?.toString() ?: currentForegroundPackage
+            if (activePkg in YOUTUBE_PACKAGES && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                return@withContext false to "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) membatasi D-Pad aksesibilitas di dalam kanvas YouTube TV. Gunakan tombol Media (Play/Pause/Maju/Mundur) atau cari dan putar video langsung dari HP."
+            }
+
+            false to "Navigasi $key tidak didukung oleh aplikasi aktif ini ($activePkg)."
         }
 
     private fun findFocusedNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
@@ -716,9 +742,12 @@ class AuraCastAccessibilityService : AccessibilityService() {
             "skip",
             "skip ad",
             "skip ads",
+            "skip this ad",
+            "skip video ad",
             "lewati",
             "lewati iklan",
             "lewati iklan ini",
+            "lewati sekarang",
             "lewatkan",
             "lewatkan iklan"
         )

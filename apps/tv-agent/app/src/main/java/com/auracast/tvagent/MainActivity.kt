@@ -6,9 +6,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,7 +30,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -60,6 +64,7 @@ import com.auracast.tvagent.service.RemoteControlService
 import com.auracast.tvagent.service.TvServiceUiState
 import com.auracast.tvagent.util.QrCodeGenerator
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.time.Instant
 
@@ -81,6 +86,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var prefs: SecurePrefs
     private lateinit var apiClient: AuraCastApiClient
+    private val overlayGrantedState = MutableStateFlow(false)
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
@@ -94,7 +100,15 @@ class MainActivity : ComponentActivity() {
                     action = RemoteControlService.ACTION_UPDATE_MEDIA_PROJECTION
                     putExtra(RemoteControlService.EXTRA_MEDIA_PROJECTION_DATA, result.data)
                 }
-                ContextCompat.startForegroundService(this, intent)
+                try {
+                    ContextCompat.startForegroundService(this, intent)
+                } catch (_: Exception) {
+                    Toast.makeText(
+                        this,
+                        "Gagal memulai layanan tangkapan layar.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
 
@@ -102,6 +116,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         prefs = SecurePrefs(applicationContext)
         apiClient = AuraCastApiClient { prefs.webBaseUrl }
+        overlayGrantedState.value = checkOverlayPermission()
 
         requestNotificationPermissionIfNeeded()
 
@@ -112,6 +127,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val serviceState by RemoteControlService.uiState.collectAsState()
             val accessibilityEnabled by AuraCastAccessibilityService.isConnected.collectAsState()
+            val overlayEnabled by overlayGrantedState.collectAsState()
             var isPaired by remember { mutableStateOf(prefs.isPaired()) }
 
             LaunchedEffect(serviceState.unpairedRemotely) {
@@ -124,7 +140,7 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier
                     .fillMaxSize()
                     .background(BgObsidian)
-                    .padding(horizontal = 48.dp, vertical = 36.dp)
+                    .padding(horizontal = 44.dp, vertical = 28.dp)
             ) {
                 if (!isPaired) {
                     PairingScreen(
@@ -140,13 +156,10 @@ class MainActivity : ComponentActivity() {
                         prefs = prefs,
                         serviceState = serviceState,
                         accessibilityEnabled = accessibilityEnabled,
-                        onOpenAccessibilitySettings = {
-                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        },
-                        onRequestScreenCapture = {
-                            val manager = getSystemService(MediaProjectionManager::class.java)
-                            mediaProjectionLauncher.launch(manager.createScreenCaptureIntent())
-                        },
+                        overlayEnabled = overlayEnabled,
+                        onOpenAccessibilitySettings = { openAccessibilitySettingsSafely() },
+                        onOpenOverlaySettings = { openOverlaySettingsSafely() },
+                        onRequestScreenCapture = { requestScreenCaptureSafely() },
                         onUnpair = {
                             prefs.clearPairing()
                             stopService(Intent(this@MainActivity, RemoteControlService::class.java))
@@ -158,11 +171,99 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        overlayGrantedState.value = checkOverlayPermission()
+        if (prefs.isPaired()) {
+            val refreshIntent = Intent(this, RemoteControlService::class.java).apply {
+                action = RemoteControlService.ACTION_REFRESH_PRESENCE
+            }
+            try {
+                startService(refreshIntent)
+            } catch (_: Exception) {
+                startHeadlessService()
+            }
+        }
+    }
+
+    private fun checkOverlayPermission(): Boolean {
+        return try {
+            Settings.canDrawOverlays(this)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun openAccessibilitySettingsSafely() {
+        val candidates = listOf(
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                startActivity(intent)
+                return
+            } catch (_: Exception) {
+                // Try fallback settings screen
+            }
+        }
+        Toast.makeText(
+            this,
+            "Buka Setelan Google TV > Sistem > Aksesibilitas secara manual.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun openOverlaySettingsSafely() {
+        val candidates = listOf(
+            Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            ),
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION),
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName")
+            ),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                startActivity(intent)
+                return
+            } catch (_: Exception) {
+                // Some Google TV firmwares omit ACTION_MANAGE_OVERLAY_PERMISSION
+            }
+        }
+        Toast.makeText(
+            this,
+            "Buka Setelan > Aplikasi > Akses aplikasi khusus > Tampilkan di atas aplikasi lain > AuraCast.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun requestScreenCaptureSafely() {
+        try {
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            if (manager == null) {
+                Toast.makeText(this, "Layanan Rekam Layar tidak tersedia di TV ini.", Toast.LENGTH_LONG).show()
+                return
+            }
+            mediaProjectionLauncher.launch(manager.createScreenCaptureIntent())
+        } catch (_: Exception) {
+            Toast.makeText(this, "Gagal membuka dialog izin Rekam Layar.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun startHeadlessService() {
         val intent = Intent(this, RemoteControlService::class.java).apply {
             action = RemoteControlService.ACTION_START_HEADLESS
         }
-        ContextCompat.startForegroundService(this, intent)
+        try {
+            ContextCompat.startForegroundService(this, intent)
+        } catch (_: Exception) {
+            // Avoid crash if system denies FGS transiently
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -446,12 +547,14 @@ private fun PairedStatusScreen(
     prefs: SecurePrefs,
     serviceState: TvServiceUiState,
     accessibilityEnabled: Boolean,
+    overlayEnabled: Boolean,
     onOpenAccessibilitySettings: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
     onRequestScreenCapture: () -> Unit,
     onUnpair: () -> Unit
 ) {
     val statusColor = when {
-        serviceState.realtimeConnected && serviceState.screenPermissionGranted -> StatusEmerald
+        serviceState.realtimeConnected && accessibilityEnabled && overlayEnabled -> StatusEmerald
         serviceState.realtimeConnected -> StatusAmber
         else -> StatusRose
     }
@@ -459,11 +562,13 @@ private fun PairedStatusScreen(
     val statusText = when {
         serviceState.streaming -> "Live View Aktif (WebRTC)"
         serviceState.realtimeConnected && serviceState.screenPermissionGranted ->
-            "Online · Remote & Live View Siap"
+            "Online · Remote, Link & Live View Siap"
         serviceState.realtimeConnected ->
-            "Mode Perintah Aktif (Tangkapan Layar Belum Diizinkan)"
+            "Online · Mode Perintah Aktif (v${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE})"
         else -> "Menyambungkan ke server AuraCast..."
     }
+
+    val scrollState = rememberScrollState()
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -478,13 +583,13 @@ private fun PairedStatusScreen(
                 Text(
                     text = "AuraCast · ${serviceState.deviceName}",
                     color = TextPrimary,
-                    fontSize = 28.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = statusText,
                     color = statusColor,
-                    fontSize = 17.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Medium
                 )
             }
@@ -511,13 +616,14 @@ private fun PairedStatusScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .verticalScroll(scrollState)
+                .padding(vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Checklist Izin Wajib di Google TV",
+                text = "Checklist Izin Wajib di Google TV (v${BuildConfig.VERSION_NAME} · API ${Build.VERSION.SDK_INT})",
                 color = TextSecondary,
-                fontSize = 16.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
 
@@ -529,7 +635,14 @@ private fun PairedStatusScreen(
             )
 
             PermissionChecklistRow(
-                title = "2. Izin Rekam Layar / MediaProjection (Live Screen Mirroring WebRTC)",
+                title = "2. Tampilkan di Atas Aplikasi Lain (Wajib agar Link YouTube & Pencarian dari HP langsung terbuka)",
+                granted = overlayEnabled,
+                actionLabel = if (overlayEnabled) "Izin Aktif" else "Aktifkan Overlay",
+                onClick = onOpenOverlaySettings
+            )
+
+            PermissionChecklistRow(
+                title = "3. Izin Rekam Layar / MediaProjection (Live Screen Mirroring WebRTC)",
                 granted = serviceState.screenPermissionGranted,
                 actionLabel = if (serviceState.screenPermissionGranted) "Izin Aktif" else "Izinkan Rekam Layar",
                 onClick = onRequestScreenCapture
@@ -541,38 +654,41 @@ private fun PairedStatusScreen(
                     .clip(RoundedCornerShape(16.dp))
                     .background(SurfaceMatte)
                     .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
-                    .padding(20.dp),
+                    .padding(18.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
                         text = "Auto-Skip Iklan YouTube Lokal: ${if (serviceState.autoSkipEnabled) "Aktif" else "Nonaktif"}",
                         color = TextPrimary,
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
                         text = serviceState.lastEventMessage
-                            ?: "TV siap menerima perintah dari web controller kapan saja.",
+                            ?: "TV siap menerima perintah dari web & aplikasi remote kapan saja.",
                         color = TextMuted,
-                        fontSize = 14.sp
+                        fontSize = 13.sp
                     )
                 }
 
                 Text(
                     text = "ID: ${prefs.deviceId?.take(8) ?: "-"}",
                     color = TextMuted,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace
                 )
             }
         }
 
         Text(
-            text = "Tips: Anda dapat menekan tombol Home untuk kembali menonton. AuraCast tetap berjalan ringan di latar belakang.",
+            text = "Tips: Setelah izin 1 dan 2 aktif, tekan Home untuk menonton. AuraCast berjalan ringan di latar belakang.",
             color = TextMuted,
-            fontSize = 14.sp
+            fontSize = 13.sp
         )
     }
 }

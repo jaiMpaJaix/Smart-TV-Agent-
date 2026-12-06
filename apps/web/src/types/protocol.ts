@@ -6,7 +6,9 @@ export type TvPresencePayload = {
   screen_ready: boolean;
   auto_skip: boolean;
   accessibility_ready?: boolean;
+  overlay_ready?: boolean;
   android_sdk?: number;
+  android_release?: string;
   app_version?: string;
 };
 
@@ -49,11 +51,13 @@ export type CommandAction =
   | "DPAD"
   | "GLOBAL"
   | "VOLUME"
+  | "MEDIA_KEY"
   | "LAUNCH_URL"
   | "LAUNCH_APP"
   | "SEARCH_YOUTUBE"
   | "SKIP_AD"
   | "TEXT_INPUT"
+  | "DIAGNOSE"
   | "CONFIG";
 
 export type RemoteKey =
@@ -67,7 +71,12 @@ export type RemoteKey =
   | "RECENTS"
   | "VOL_UP"
   | "VOL_DOWN"
-  | "MUTE";
+  | "MUTE"
+  | "PLAY_PAUSE"
+  | "REWIND"
+  | "FAST_FORWARD"
+  | "NEXT"
+  | "PREVIOUS";
 
 export type TvCommandMessage = {
   id: string;

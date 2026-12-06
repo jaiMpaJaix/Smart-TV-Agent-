@@ -344,13 +344,13 @@ export default async function GuidePage() {
                 aria-hidden="true"
               />
               <h2 className="text-lg font-semibold text-[#f4f6fa]">
-                Langkah 3: Aktifkan 2 Izin Penting di Layar Google TV
+                Langkah 3: Aktifkan 3 Izin Penting di Layar Google TV
               </h2>
             </div>
 
             <p className="text-sm leading-relaxed text-[#a8b0c2]">
               Setelah pairing berhasil, layar AuraCast di TV menampilkan
-              checklist 2 izin. Gunakan remote TV untuk mengaktifkan keduanya:
+              checklist 3 izin. Gunakan remote TV untuk mengaktifkannya:
             </p>
 
             <div className="space-y-4">
@@ -386,7 +386,29 @@ export default async function GuidePage() {
 
               <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
                 <h3 className="text-sm font-semibold text-[#f4f6fa]">
-                  Izin B: Rekam Layar / MediaProjection (Untuk Live Screen Mirroring)
+                  Izin B: Tampilkan di Atas Aplikasi Lain / Overlay (Wajib untuk Link &amp; Pencarian)
+                </h3>
+                <ol className="list-decimal space-y-1.5 pl-5 text-xs leading-relaxed text-[#a8b0c2]">
+                  <li>
+                    Di layar status AuraCast pada TV, tekan tombol{" "}
+                    <strong className="text-[#f4f6fa]">Aktifkan Overlay</strong>.
+                  </li>
+                  <li>
+                    Izinkan <strong className="text-[#f4f6fa]">AuraCast</strong>{" "}
+                    untuk <em>Tampilkan di atas aplikasi lain</em> (Display over
+                    other apps).
+                  </li>
+                  <li>
+                    Izin ini membebaskan AuraCast dari blokir latar belakang
+                    Android TV 10-14 sehingga tautan YouTube, hasil pencarian
+                    video, dan buka aplikasi dari HP selalu muncul instan di TV.
+                  </li>
+                </ol>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Izin C: Rekam Layar / MediaProjection (Untuk Live Screen Mirroring)
                 </h3>
                 <ol className="list-decimal space-y-1.5 pl-5 text-xs leading-relaxed text-[#a8b0c2]">
                   <li>
@@ -583,6 +605,35 @@ export default async function GuidePage() {
 
               <div className="rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
                 <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Muncul pesan &quot;Aplikasi tidak terinstal&quot; saat update APK di TV
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-[#a8b0c2]">
+                  Jika sebelumnya Anda memakai versi lama{" "}
+                  <code className="font-mono text-[#f4f6fa]">v1.x</code>, hapus
+                  (Uninstall) aplikasi AuraCast lama di Google TV satu kali
+                  sebelum menginstal{" "}
+                  <code className="font-mono text-[#f4f6fa]">v2.0.0</code>.
+                  Mulai dari v2.0.0, seluruh rilis menggunakan sertifikat tanda
+                  tangan permanen sehingga update berikutnya bisa langsung
+                  ditimpa tanpa uninstall.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Tautan YouTube atau hasil pencarian dikirim dari HP tetapi TV tidak membuka video
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-[#a8b0c2]">
+                  Android TV 10-14 memblokir pembukaan aplikasi dari latar
+                  belakang jika izin{" "}
+                  <strong>Tampilkan di atas aplikasi lain (Overlay)</strong>{" "}
+                  belum aktif. Buka AuraCast di Google TV, tekan{" "}
+                  <strong>Aktifkan Overlay</strong>, lalu izinkan AuraCast.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
                   Tombol D-Pad, Back, atau Auto-Skip tidak merespons
                 </h3>
                 <p className="mt-1 text-xs leading-relaxed text-[#a8b0c2]">
@@ -590,7 +641,10 @@ export default async function GuidePage() {
                   <strong>Layanan Aksesibilitas</strong> berstatus{" "}
                   <strong>Aktif</strong>. Jika masih belum aktif, tekan tombol{" "}
                   <strong>Aktifkan Aksesibilitas</strong> lalu nyalakan sakelar{" "}
-                  <em>AuraCast Kontrol TV &amp; Auto-Skip</em>.
+                  <em>AuraCast Kontrol TV &amp; Auto-Skip</em>. Di tab Remote
+                  HP, Anda juga dapat menekan tombol{" "}
+                  <strong>Cek Status TV</strong> untuk melihat diagnosa versi
+                  Android dan izin TV secara langsung.
                 </p>
               </div>
             </div>

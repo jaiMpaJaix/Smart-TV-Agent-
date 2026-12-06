@@ -28,8 +28,8 @@ android {
         applicationId = "com.auracast.tvagent"
         minSdk = 29
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "2.0.0"
 
         buildConfigField(
             "String",
@@ -48,6 +48,22 @@ android {
         )
     }
 
+    signingConfigs {
+        create("release") {
+            val customPath = resolveConfig("AURACAST_KEYSTORE_PATH")
+            val keystoreFile = if (customPath.isNotBlank()) {
+                file(customPath)
+            } else {
+                rootProject.file("../signing/auracast-release.p12")
+            }
+            storeFile = keystoreFile
+            storeType = resolveConfig("AURACAST_KEYSTORE_TYPE", "PKCS12")
+            storePassword = resolveConfig("AURACAST_KEYSTORE_PASSWORD", "auracast2026")
+            keyAlias = resolveConfig("AURACAST_KEY_ALIAS", "auracast")
+            keyPassword = resolveConfig("AURACAST_KEY_PASSWORD", "auracast2026")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -55,8 +71,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Use debug signing fallback in CI if release keystore env vars are omitted
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

@@ -53,7 +53,9 @@ export function QuickCastBar({
       return;
     }
 
-    let normalized = trimmed;
+    // Extract the first URL automatically if user pasted a YouTube Share message with title text
+    const extractedMatch = trimmed.match(/https?:\/\/[^\s]+/i);
+    let normalized = extractedMatch ? extractedMatch[0] : trimmed;
     if (!/^https?:\/\//i.test(normalized)) {
       normalized = `https://${normalized}`;
     }

@@ -5,12 +5,14 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.view.KeyEvent
+import com.auracast.tvagent.BuildConfig
 import com.auracast.tvagent.data.SecurePrefs
 import com.auracast.tvagent.data.TvCommandMessage
 import com.auracast.tvagent.data.TvEventMessage
 import com.auracast.tvagent.service.AuraCastAccessibilityService
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 class CommandDispatcher(
     private val context: Context,
@@ -21,9 +23,14 @@ class CommandDispatcher(
     private val audioManager: AudioManager =
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
+    private val activityLauncher = BackgroundActivityLauncher(context.applicationContext)
+
+    fun canDrawOverlays(): Boolean = activityLauncher.canDrawOverlays()
+
     suspend fun dispatch(command: TvCommandMessage): TvEventMessage {
         return when (command.action) {
             "VOLUME" -> handleVolume(command)
+            "MEDIA_KEY" -> handleMediaKey(command)
             "LAUNCH_URL" -> handleLaunchUrl(command)
             "LAUNCH_APP" -> handleLaunchApp(command)
             "SEARCH_YOUTUBE" -> handleSearchYouTube(command)
@@ -31,6 +38,7 @@ class CommandDispatcher(
             "GLOBAL" -> handleGlobal(command)
             "DPAD" -> handleDpad(command)
             "TEXT_INPUT" -> handleTextInput(command)
+            "DIAGNOSE" -> handleDiagnose(command)
             "CONFIG" -> handleConfig(command)
             else -> TvEventMessage(
                 type = "ERROR",
@@ -66,61 +74,105 @@ class CommandDispatcher(
         )
     }
 
-    private suspend fun handleLaunchUrl(command: TvCommandMessage): TvEventMessage =
-        withContext(Dispatchers.Main) {
-            val rawUrl = command.payload.url?.trim().orEmpty()
-            if (rawUrl.isBlank()) {
-                return@withContext TvEventMessage(
-                    type = "ERROR",
-                    cmdId = command.id,
-                    message = "URL kosong."
+    private fun handleMediaKey(command: TvCommandMessage): TvEventMessage {
+        val key = command.payload.key.orEmpty()
+        val keyCode = when (key) {
+            "PLAY_PAUSE" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "PLAY" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "PAUSE" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "NEXT" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "PREVIOUS" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "REWIND" -> KeyEvent.KEYCODE_MEDIA_REWIND
+            "FAST_FORWARD" -> KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+            "STOP" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return TvEventMessage(
+                type = "ERROR",
+                cmdId = command.id,
+                message = "Tombol media tidak valid: $key"
+            )
+        }
+
+        return try {
+            val eventTime = SystemClock.uptimeMillis()
+            val downEvent = KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, keyCode, 0)
+            val upEvent = KeyEvent(eventTime, eventTime + 25L, KeyEvent.ACTION_UP, keyCode, 0)
+            audioManager.dispatchMediaKeyEvent(downEvent)
+            audioManager.dispatchMediaKeyEvent(upEvent)
+            TvEventMessage(
+                type = "CMD_ACK",
+                cmdId = command.id,
+                message = "Kontrol media $key dikirim ke pemutar aktif TV"
+            )
+        } catch (e: Exception) {
+            TvEventMessage(
+                type = "ERROR",
+                cmdId = command.id,
+                message = "Gagal mengirim tombol media $key: ${e.message}"
+            )
+        }
+    }
+
+    private suspend fun handleLaunchUrl(command: TvCommandMessage): TvEventMessage {
+        val rawUrl = command.payload.url?.trim().orEmpty()
+        val normalized = YouTubeUrlNormalizer.normalize(rawUrl)
+            ?: return TvEventMessage(
+                type = "ERROR",
+                cmdId = command.id,
+                message = "Format tautan tidak valid."
+            )
+
+        if (normalized.isYouTube) {
+            for (pkg in YOUTUBE_TARGET_PACKAGES) {
+                if (!isPackageInstalled(pkg)) continue
+                val ytIntent = Intent(Intent.ACTION_VIEW, normalized.uri).apply {
+                    setPackage(pkg)
+                }
+                val outcome = activityLauncher.launch(
+                    intent = ytIntent,
+                    notificationTitle = "Memutar YouTube di TV",
+                    notificationBody = normalized.canonicalUrl
                 )
-            }
-
-            val uri = Uri.parse(rawUrl)
-            val isYouTube = rawUrl.contains("youtube.com", ignoreCase = true) ||
-                rawUrl.contains("youtu.be", ignoreCase = true)
-
-            if (isYouTube) {
-                for (pkg in YOUTUBE_TARGET_PACKAGES) {
-                    if (isPackageInstalled(pkg)) {
-                        val ytIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-                            setPackage(pkg)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        try {
-                            context.startActivity(ytIntent)
-                            return@withContext TvEventMessage(
-                                type = "CMD_ACK",
-                                cmdId = command.id,
-                                message = "Memutar tautan YouTube di TV"
-                            )
-                        } catch (_: Exception) {
-                            // Try next available player
-                        }
+                if (outcome.launched) {
+                    val suffix = if (!outcome.overlayGranted) {
+                        " (Tip: aktifkan izin Tampilkan di Atas Aplikasi Lain di TV agar instan)"
+                    } else {
+                        ""
                     }
+                    return TvEventMessage(
+                        type = "CMD_ACK",
+                        cmdId = command.id,
+                        message = "Memutar tautan YouTube di TV ($pkg)$suffix"
+                    )
                 }
             }
-
-            val genericIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-
-            try {
-                context.startActivity(genericIntent)
-                TvEventMessage(
-                    type = "CMD_ACK",
-                    cmdId = command.id,
-                    message = "Tautan dibuka di TV"
-                )
-            } catch (e: Exception) {
-                TvEventMessage(
-                    type = "ERROR",
-                    cmdId = command.id,
-                    message = "Tidak ada aplikasi di TV untuk membuka URL: ${e.message}"
-                )
-            }
         }
+
+        val genericIntent = Intent(Intent.ACTION_VIEW, normalized.uri)
+        val outcome = activityLauncher.launch(
+            intent = genericIntent,
+            notificationTitle = "Membuka Tautan di TV",
+            notificationBody = normalized.canonicalUrl
+        )
+
+        return if (outcome.launched) {
+            val suffix = if (!outcome.overlayGranted) {
+                " (Tip: aktifkan izin Tampilkan di Atas Aplikasi Lain di TV agar instan)"
+            } else {
+                ""
+            }
+            TvEventMessage(
+                type = "CMD_ACK",
+                cmdId = command.id,
+                message = "Tautan dibuka di TV$suffix"
+            )
+        } else {
+            TvEventMessage(
+                type = "ERROR",
+                cmdId = command.id,
+                message = outcome.error ?: "Tidak ada aplikasi di TV untuk membuka URL tersebut."
+            )
+        }
+    }
 
     private suspend fun handleSearchYouTube(command: TvCommandMessage): TvEventMessage {
         val query = command.payload.text?.trim().orEmpty()
@@ -131,71 +183,84 @@ class CommandDispatcher(
                 message = "Kata kunci pencarian kosong."
             )
         }
-        return launchYouTubeSearch(command.id, query)
-    }
 
-    private suspend fun launchYouTubeSearch(
-        cmdId: String,
-        query: String
-    ): TvEventMessage = withContext(Dispatchers.Main) {
+        // 1. If the user currently has a native search input focused on TV, inject & submit immediately
+        val service = AuraCastAccessibilityService.instance
+        if (service != null) {
+            val (injected, detail) = service.injectText(query)
+            if (injected) {
+                return TvEventMessage(
+                    type = "CMD_ACK",
+                    cmdId = command.id,
+                    message = detail
+                )
+            }
+        }
+
+        // 2. Try Google TV's official system GLOBAL_SEARCH intent (works reliably across Google TV)
+        val globalSearchIntent = Intent("android.search.action.GLOBAL_SEARCH").apply {
+            putExtra("query", query)
+            putExtra(SearchManager.QUERY, query)
+        }
+        val globalOutcome = activityLauncher.launch(
+            intent = globalSearchIntent,
+            notificationTitle = "Pencarian Google TV",
+            notificationBody = query
+        )
+        if (globalOutcome.launched) {
+            return TvEventMessage(
+                type = "CMD_ACK",
+                cmdId = command.id,
+                message = "Membuka pencarian Google TV untuk \"$query\""
+            )
+        }
+
+        // 3. Try YouTube / SmartTube search URI fallback
         val searchUri = Uri.parse(
             "https://www.youtube.com/results?search_query=${Uri.encode(query)}"
         )
-
-        // 1. Try YouTube TV / SmartTube via ACTION_VIEW search URL (works from any TV screen)
         for (pkg in YOUTUBE_TARGET_PACKAGES) {
             if (!isPackageInstalled(pkg)) continue
-
-            val viewIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
-                setPackage(pkg)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            try {
-                context.startActivity(viewIntent)
-                return@withContext TvEventMessage(
-                    type = "CMD_ACK",
-                    cmdId = cmdId,
-                    message = "Mencari \"$query\" di YouTube TV"
-                )
-            } catch (_: Exception) {
-                // Fallback to ACTION_SEARCH on same package
-            }
 
             val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
                 setPackage(pkg)
                 putExtra(SearchManager.QUERY, query)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            try {
-                context.startActivity(searchIntent)
-                return@withContext TvEventMessage(
+            val searchOutcome = activityLauncher.launch(
+                intent = searchIntent,
+                notificationTitle = "Cari di YouTube TV",
+                notificationBody = query
+            )
+            if (searchOutcome.launched) {
+                return TvEventMessage(
                     type = "CMD_ACK",
-                    cmdId = cmdId,
-                    message = "Mencari \"$query\" di YouTube TV"
+                    cmdId = command.id,
+                    message = "Mencari \"$query\" di $pkg"
                 )
-            } catch (_: Exception) {
-                // Try next installed YouTube package
+            }
+
+            val viewIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
+                setPackage(pkg)
+            }
+            val viewOutcome = activityLauncher.launch(
+                intent = viewIntent,
+                notificationTitle = "Cari di YouTube TV",
+                notificationBody = query
+            )
+            if (viewOutcome.launched) {
+                return TvEventMessage(
+                    type = "CMD_ACK",
+                    cmdId = command.id,
+                    message = "Membuka hasil \"$query\" di $pkg"
+                )
             }
         }
 
-        // 2. Generic VIEW fallback
-        val fallbackIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            context.startActivity(fallbackIntent)
-            TvEventMessage(
-                type = "CMD_ACK",
-                cmdId = cmdId,
-                message = "Membuka pencarian \"$query\" di TV"
-            )
-        } catch (e: Exception) {
-            TvEventMessage(
-                type = "ERROR",
-                cmdId = cmdId,
-                message = "Gagal membuka pencarian YouTube di TV: ${e.message}"
-            )
-        }
+        return TvEventMessage(
+            type = "ERROR",
+            cmdId = command.id,
+            message = "TV tidak merespons intent pencarian langsung. Gunakan daftar hasil pencarian YouTube di HP lalu tap video untuk memutar instan."
+        )
     }
 
     private suspend fun handleManualSkipAd(command: TvCommandMessage): TvEventMessage {
@@ -214,44 +279,44 @@ class CommandDispatcher(
         )
     }
 
-    private suspend fun handleLaunchApp(command: TvCommandMessage): TvEventMessage =
-        withContext(Dispatchers.Main) {
-            val pkg = command.payload.packageName?.trim().orEmpty()
-            if (pkg.isBlank()) {
-                return@withContext TvEventMessage(
-                    type = "ERROR",
-                    cmdId = command.id,
-                    message = "Package name aplikasi kosong."
-                )
-            }
-
-            val launchIntent = context.packageManager.getLeanbackLaunchIntentForPackage(pkg)
-                ?: context.packageManager.getLaunchIntentForPackage(pkg)
-
-            if (launchIntent == null) {
-                return@withContext TvEventMessage(
-                    type = "ERROR",
-                    cmdId = command.id,
-                    message = "Aplikasi $pkg tidak terpasang di TV."
-                )
-            }
-
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            try {
-                context.startActivity(launchIntent)
-                TvEventMessage(
-                    type = "CMD_ACK",
-                    cmdId = command.id,
-                    message = "Aplikasi $pkg dibuka di TV"
-                )
-            } catch (e: Exception) {
-                TvEventMessage(
-                    type = "ERROR",
-                    cmdId = command.id,
-                    message = "Gagal membuka $pkg: ${e.message}"
-                )
-            }
+    private suspend fun handleLaunchApp(command: TvCommandMessage): TvEventMessage {
+        val pkg = command.payload.packageName?.trim().orEmpty()
+        if (pkg.isBlank()) {
+            return TvEventMessage(
+                type = "ERROR",
+                cmdId = command.id,
+                message = "Package name aplikasi kosong."
+            )
         }
+
+        val launchIntent = context.packageManager.getLeanbackLaunchIntentForPackage(pkg)
+            ?: context.packageManager.getLaunchIntentForPackage(pkg)
+            ?: return TvEventMessage(
+                type = "ERROR",
+                cmdId = command.id,
+                message = "Aplikasi $pkg tidak terpasang di TV."
+            )
+
+        val outcome = activityLauncher.launch(
+            intent = launchIntent,
+            notificationTitle = "Membuka Aplikasi TV",
+            notificationBody = pkg
+        )
+
+        return if (outcome.launched) {
+            TvEventMessage(
+                type = "CMD_ACK",
+                cmdId = command.id,
+                message = "Aplikasi $pkg dibuka di TV"
+            )
+        } else {
+            TvEventMessage(
+                type = "ERROR",
+                cmdId = command.id,
+                message = outcome.error ?: "Gagal membuka $pkg di TV."
+            )
+        }
+    }
 
     private suspend fun handleGlobal(command: TvCommandMessage): TvEventMessage {
         val service = AuraCastAccessibilityService.instance
@@ -305,7 +370,6 @@ class CommandDispatcher(
             )
         }
 
-        // First try injecting directly into any active Android EditText on TV
         val service = AuraCastAccessibilityService.instance
         if (service != null) {
             val (ok, detail) = service.injectText(text)
@@ -318,9 +382,25 @@ class CommandDispatcher(
             }
         }
 
-        // Smart fallback: YouTube TV (Cobalt) and TV Home don't expose native EditText.
-        // Automatically open YouTube TV search results so user's search always works!
-        return launchYouTubeSearch(command.id, text)
+        return handleSearchYouTube(command)
+    }
+
+    private suspend fun handleDiagnose(command: TvCommandMessage): TvEventMessage {
+        val service = AuraCastAccessibilityService.instance
+        val overlayStatus = if (canDrawOverlays()) "Aktif" else "Belum Aktif"
+        val accStatus = if (service != null) "Aktif" else "Belum Aktif"
+        val dpadMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            "DPAD Sistem (Android 13+)"
+        } else {
+            "Focus/Gestur (Android ${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT})"
+        }
+        val screenInfo = service?.inspectCurrentScreen() ?: "Aksesibilitas nonaktif"
+
+        return TvEventMessage(
+            type = "CMD_ACK",
+            cmdId = command.id,
+            message = "v${BuildConfig.VERSION_NAME} | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | Aksesibilitas: $accStatus | Overlay: $overlayStatus | Mode: $dpadMode | $screenInfo"
+        )
     }
 
     private fun handleConfig(command: TvCommandMessage): TvEventMessage {
