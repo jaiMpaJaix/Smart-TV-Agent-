@@ -17,6 +17,7 @@ const UUID_PATTERN =
 
 interface RemotePageProps {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ cast_url?: string }>;
 }
 
 export const metadata: Metadata = {
@@ -25,8 +26,16 @@ export const metadata: Metadata = {
     "Live View WebRTC, kontrol D-Pad, peluncur YouTube, dan pengaturan Google TV jarak jauh.",
 };
 
-export default async function RemoteDevicePage({ params }: RemotePageProps) {
+export default async function RemoteDevicePage({
+  params,
+  searchParams,
+}: RemotePageProps) {
   const { id } = await params;
+  const query = await searchParams;
+  const initialCastUrl =
+    typeof query.cast_url === "string" && /^https?:\/\//i.test(query.cast_url.trim())
+      ? query.cast_url.trim()
+      : null;
 
   if (!UUID_PATTERN.test(id)) {
     notFound();
@@ -82,6 +91,7 @@ export default async function RemoteDevicePage({ params }: RemotePageProps) {
         <RemoteDeviceWorkspace
           initialDevice={device as TvDevice}
           initialShortcuts={(shortcuts ?? []) as QuickShortcut[]}
+          initialCastUrl={initialCastUrl}
         />
       </main>
     </div>

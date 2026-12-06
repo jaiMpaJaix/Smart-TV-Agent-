@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { PwaRegistrar } from "@/components/pwa/PwaRegistrar";
 import "./globals.css";
 
 const plusJakartaSans = Plus_Jakarta_Sans({
@@ -60,6 +61,7 @@ export default function RootLayout({
         <a href="#main-content" className="skip-link">
           Lompat ke konten utama
         </a>
+        <PwaRegistrar />
         {children}
       </body>
     </html>

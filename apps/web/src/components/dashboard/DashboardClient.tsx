@@ -23,12 +23,14 @@ interface DashboardClientProps {
   initialDevices: TvDevice[];
   initialError: string | null;
   initialPairCode?: string;
+  sharedUrl?: string | null;
 }
 
 export function DashboardClient({
   initialDevices,
   initialError,
   initialPairCode = "",
+  sharedUrl = null,
 }: DashboardClientProps) {
   const [devices, setDevices] = useState<TvDevice[]>(initialDevices);
   const [loading, setLoading] = useState(false);
@@ -155,6 +157,24 @@ export function DashboardClient({
           </GlassButton>
         </div>
       </section>
+
+      {sharedUrl ? (
+        <GlassCard
+          variant="solid"
+          className="border-[#38bdf8] bg-[#0c1d28] p-4 sm:p-5"
+        >
+          <p className="text-sm font-semibold text-[#f4f6fa]">
+            Tautan siap diputar di TV
+          </p>
+          <p className="mt-1 break-all font-mono text-xs text-[#a8b0c2]">
+            {sharedUrl}
+          </p>
+          <p className="mt-2 text-xs text-[#a8b0c2]">
+            Pilih salah satu perangkat TV di bawah ini untuk langsung memutar
+            tautan tersebut.
+          </p>
+        </GlassCard>
+      ) : null}
 
       {statusMessage ? (
         <div
@@ -320,14 +340,22 @@ export function DashboardClient({
 
                     <div className="mt-5 flex items-center gap-2.5">
                       <Link
-                        href={`/remote/${device.id}`}
+                        href={
+                          sharedUrl
+                            ? `/remote/${device.id}?cast_url=${encodeURIComponent(
+                                sharedUrl
+                              )}`
+                            : `/remote/${device.id}`
+                        }
                         className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl border border-[#38bdf8] bg-[#38bdf8] px-4 py-2.5 text-sm font-semibold text-[#04131c] transition-colors hover:bg-[#5ccbff] active:bg-[#22acec]"
                       >
                         <SlidersHorizontal
                           className="h-4 w-4 shrink-0"
                           aria-hidden="true"
                         />
-                        <span>Kelola &amp; Remote</span>
+                        <span>
+                          {sharedUrl ? "Putar di TV Ini" : "Kelola & Remote"}
+                        </span>
                       </Link>
 
                       <button

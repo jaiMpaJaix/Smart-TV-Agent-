@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { BookOpen, ShieldCheck, Tv } from "lucide-react";
+import { BookOpen, ShieldCheck, Smartphone, Tv } from "lucide-react";
 import { LoginForm } from "@/components/auth/LoginForm";
 import { getSupabaseAuthSettings } from "@/lib/supabase/auth-settings";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -145,7 +145,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
               </p>
             </div>
 
-            <div className="border-t border-[#242836] pt-4">
+            <div className="flex flex-wrap gap-3 border-t border-[#242836] pt-4">
               <Link
                 href="/guide"
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#636b80] bg-[#191b24] px-4 py-2.5 text-sm font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533]"
@@ -154,9 +154,18 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
                   className="h-4 w-4 shrink-0 text-[#38bdf8]"
                   aria-hidden="true"
                 />
-                <span>
-                  Baru pertama kali? Baca panduan pasang &amp; sambungkan TV
-                </span>
+                <span>Panduan Pasang &amp; Sambungkan TV</span>
+              </Link>
+
+              <Link
+                href="/guide#pasang-hp"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#636b80] bg-[#191b24] px-4 py-2.5 text-sm font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533]"
+              >
+                <Smartphone
+                  className="h-4 w-4 shrink-0 text-[#38bdf8]"
+                  aria-hidden="true"
+                />
+                <span>Unduh Aplikasi HP</span>
               </Link>
             </div>
           </div>

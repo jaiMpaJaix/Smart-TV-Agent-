@@ -1,5 +1,5 @@
 {
-  "name": "AuraCast Google TV Remote",
+  "name": "AuraCast Remote",
   "short_name": "AuraCast",
   "description": "Remote control dan live screen mirroring Google TV jarak jauh lintas jaringan.",
   "start_url": "/dashboard",
@@ -10,6 +10,15 @@
   "theme_color": "#07070a",
   "lang": "id",
   "categories": ["utilities", "entertainment"],
+  "share_target": {
+    "action": "/dashboard",
+    "method": "GET",
+    "params": {
+      "title": "share_title",
+      "text": "share_text",
+      "url": "share_url"
+    }
+  },
   "icons": [
     {
       "src": "/icons/icon-192.png",

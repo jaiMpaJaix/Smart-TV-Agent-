@@ -43,6 +43,7 @@ import type { CommandAction, RemoteKey } from "@/types/protocol";
 interface RemoteDeviceWorkspaceProps {
   initialDevice: TvDevice;
   initialShortcuts: QuickShortcut[];
+  initialCastUrl?: string | null;
 }
 
 type ControlTab = "remote" | "cast" | "settings";
@@ -55,10 +56,16 @@ const TAB_ORDER: ControlTab[] = ["remote", "cast", "settings"];
 export function RemoteDeviceWorkspace({
   initialDevice,
   initialShortcuts,
+  initialCastUrl = null,
 }: RemoteDeviceWorkspaceProps) {
   const router = useRouter();
   const [device, setDevice] = useState<TvDevice>(initialDevice);
-  const [activeTab, setActiveTab] = useState<ControlTab>("remote");
+  const [activeTab, setActiveTab] = useState<ControlTab>(
+    initialCastUrl ? "cast" : "remote"
+  );
+  const [pendingCastUrl, setPendingCastUrl] = useState<string | null>(
+    initialCastUrl
+  );
 
   const [nameInput, setNameInput] = useState(initialDevice.name);
   const [savingName, setSavingName] = useState(false);
@@ -404,6 +411,44 @@ export function RemoteDeviceWorkspace({
           </button>
         </div>
       </div>
+
+      {pendingCastUrl ? (
+        <GlassCard
+          variant="solid"
+          className="border-[#38bdf8] bg-[#0c1d28] p-4 sm:p-5"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-semibold text-[#f4f6fa]">
+                Tautan dibagikan siap diputar di {device.name}
+              </p>
+              <p className="break-all font-mono text-xs text-[#a8b0c2]">
+                {pendingCastUrl}
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <GlassButton
+                variant="primary"
+                disabled={channelState !== "connected"}
+                onClick={() => {
+                  const target = pendingCastUrl;
+                  setPendingCastUrl(null);
+                  void handleLaunchUrl(target);
+                }}
+              >
+                <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Putar Sekarang</span>
+              </GlassButton>
+              <GlassButton
+                variant="secondary"
+                onClick={() => setPendingCastUrl(null)}
+              >
+                Tutup
+              </GlassButton>
+            </div>
+          </div>
+        </GlassCard>
+      ) : null}
 
       {channelError ? (
         <div

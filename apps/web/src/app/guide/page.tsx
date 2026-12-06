@@ -15,6 +15,7 @@ import {
 import { GlassCard } from "@/components/glass/GlassCard";
 import { CopyCodeBlock } from "@/components/guide/CopyCodeBlock";
 import { AppHeader } from "@/components/layout/AppHeader";
+import { AppInstallPanel } from "@/components/pwa/AppInstallPanel";
 import { getPublicSupabaseEnv } from "@/lib/supabase/env";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -488,55 +489,26 @@ export default async function GuidePage() {
           </GlassCard>
         </section>
 
-        {/* Step 5: Pasang PWA di HP */}
+        {/* Step 5: Pasang Aplikasi Pengendali di HP / Laptop */}
         <section id="pasang-hp" className="scroll-mt-24">
-          <GlassCard variant="solid" className="space-y-4 p-6">
+          <GlassCard variant="solid" className="space-y-5 p-6">
             <div className="flex items-center gap-2.5">
               <Smartphone
                 className="h-5 w-5 shrink-0 text-[#38bdf8]"
                 aria-hidden="true"
               />
               <h2 className="text-lg font-semibold text-[#f4f6fa]">
-                Langkah 5: Pasang AuraCast ke Layar Utama HP (PWA)
+                Langkah 5: Pasang Aplikasi Pengendali di HP &amp; Laptop
               </h2>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4 text-xs leading-relaxed text-[#a8b0c2]">
-                <h3 className="text-sm font-semibold text-[#f4f6fa]">
-                  Android (Google Chrome)
-                </h3>
-                <ol className="list-decimal space-y-1 pl-4">
-                  <li>Buka alamat web AuraCast di Chrome.</li>
-                  <li>Ketuk ikon titik tiga di pojok kanan atas.</li>
-                  <li>
-                    Pilih <strong className="text-[#f4f6fa]">Instal aplikasi</strong>{" "}
-                    atau{" "}
-                    <strong className="text-[#f4f6fa]">
-                      Tambahkan ke Layar Utama
-                    </strong>
-                    .
-                  </li>
-                </ol>
-              </div>
+            <p className="text-sm leading-relaxed text-[#a8b0c2]">
+              Agar lebih praktis dan langsung bisa dibuka dari layar utama HP
+              kapan saja, pasang aplikasi pengendali AuraCast sesuai perangkat
+              Anda:
+            </p>
 
-              <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4 text-xs leading-relaxed text-[#a8b0c2]">
-                <h3 className="text-sm font-semibold text-[#f4f6fa]">
-                  iPhone / iPad (Safari)
-                </h3>
-                <ol className="list-decimal space-y-1 pl-4">
-                  <li>Buka alamat web AuraCast di Safari.</li>
-                  <li>Ketuk tombol Bagikan (kotak dengan panah ke atas).</li>
-                  <li>
-                    Gulir lalu pilih{" "}
-                    <strong className="text-[#f4f6fa]">
-                      Tambahkan ke Layar Utama
-                    </strong>{" "}
-                    &gt; <strong className="text-[#f4f6fa]">Tambah</strong>.
-                  </li>
-                </ol>
-              </div>
-            </div>
+            <AppInstallPanel />
           </GlassCard>
         </section>
 

@@ -4,30 +4,14 @@ Platform remote control dan live screen mirroring jarak jauh lintas jaringan unt
 
 ## Struktur Monorepo
 
-- `apps/web`: Web Controller (Next.js 16 App Router, TypeScript strict, Tailwind CSS v4, WebRTC, Supabase SSR + Realtime, PWA)
-- `apps/tv-agent`: Android TV / Google TV Agent (Kotlin, Jetpack Compose, `supabase-kt` Realtime, GetStream WebRTC Android, `MediaProjection`, `AccessibilityService` Auto-Skip Ad Engine)
-- `supabase/migrations/001_initial_schema.sql`: Skema PostgreSQL (`tv_devices`, `pairing_sessions`, `quick_shortcuts`) + kebijakan Row Level Security (RLS)
-- `.github/workflows/build-tv-agent.yml`: Pipeline GitHub Actions untuk mem-build dan merilis `auracast-tv-agent.apk`
+- `apps/web`: Web Controller & PWA (Next.js 16 App Router, TypeScript strict, Tailwind CSS v4, WebRTC, Supabase SSR + Realtime, Service Worker + Share Target)
+- `apps/tv-agent`: Aplikasi Google TV / Android TV (`auracast-tv-agent.apk`, Kotlin, Jetpack Compose, `supabase-kt` Realtime, GetStream WebRTC Android, `MediaProjection`, `AccessibilityService` Auto-Skip Ad Engine)
+- `apps/mobile-controller`: Aplikasi Pengendali HP Android (`auracast-remote.apk`, Kotlin, layar penuh Obsidian, Share langsung dari aplikasi YouTube ke TV, fullscreen WebRTC video lanskap)
+- `supabase/migrations/`: Skema PostgreSQL (`tv_devices`, `pairing_sessions`, `quick_shortcuts`), RLS, serta fungsi pembersihan otomatis akun tak terverifikasi
+- `.github/workflows/build-tv-agent.yml`: Pipeline GitHub Actions untuk mengompilasi dan merilis `auracast-tv-agent.apk` dan `auracast-remote.apk` secara bersamaan
 
-## Cara Publish ke Produksi
+## Tautan Unduh APK Terbaru
 
-### 1. Database & Auth (Supabase)
-1. Jalankan `supabase/migrations/001_initial_schema.sql` di SQL Editor proyek Supabase Anda.
-2. Di **Authentication > URL Configuration**, tambahkan URL produksi Vercel (`https://domain-anda.vercel.app/auth/callback`) ke **Redirect URLs**.
-
-### 2. Web Controller (Vercel)
-1. Import repository ini ke Vercel dan atur **Root Directory** ke `apps/web`.
-2. Isi Environment Variables berikut:
-   - `NEXT_PUBLIC_SUPABASE_URL`
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-   - `SUPABASE_SERVICE_ROLE_KEY`
-   - `TURN_API_URL` (Cloudflare Calls / Metered.ca untuk menembus CGNAT jaringan seluler)
-   - `TURN_API_TOKEN`
-
-### 3. Android TV Agent APK (GitHub Releases & Sideload Google TV)
-1. Di GitHub repository, tambahkan 3 **Actions Secrets** (hanya nilai publik, jangan pernah memasukkan `SUPABASE_SERVICE_ROLE_KEY`):
-   - `AURACAST_WEB_URL` (`https://domain-anda.vercel.app`)
-   - `AURACAST_SUPABASE_URL` (`https://PROJECT_REF.supabase.co`)
-   - `AURACAST_SUPABASE_ANON_KEY` (`sb_publishable_...`)
-2. Push tag versi baru (misalnya `git tag v1.0.0 && git push origin v1.0.0`) atau jalankan workflow **Build AuraCast TV Agent APK** secara manual.
-3. Unduh `auracast-tv-agent.apk` di Google TV menggunakan aplikasi **Downloader by AFTVnews**, aktifkan izin **Aksesibilitas** dan **Rekam Layar**, lalu pindai QR Code atau masukkan kode pairing 6 karakter dari dashboard web.
+- **Untuk Google TV / Android TV:** `https://github.com/jaiMpaJaix/Smart-TV-Agent-/releases/latest/download/auracast-tv-agent.apk`
+- **Untuk HP Android (Pengendali):** `https://github.com/jaiMpaJaix/Smart-TV-Agent-/releases/latest/download/auracast-remote.apk`
+- **Untuk iPhone / iPad / Laptop:** Buka web produksi lalu pasang sebagai PWA (*Tambahkan ke Layar Utama* / *Install App*).

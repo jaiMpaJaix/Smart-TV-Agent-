@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AuraCast Remote</string>
+    <string name="loading_message">Menghubungkan ke AuraCast...</string>
+    <string name="offline_title">Koneksi internet terputus</string>
+    <string name="offline_message">Pastikan Wi-Fi atau data seluler aktif untuk mengontrol Google TV Anda.</string>
+    <string name="retry_button">Coba Sambungkan Ulang</string>
+</resources>

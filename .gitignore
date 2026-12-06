@@ -17,11 +17,15 @@ apps/web/.env
 apps/web/.env.local
 apps/web/.env.*.local
 
-# Android TV Agent (Fase 2+)
+# Android TV Agent & Mobile Remote Controller
 apps/tv-agent/.gradle/
 apps/tv-agent/build/
 apps/tv-agent/app/build/
 apps/tv-agent/local.properties
+apps/mobile-controller/.gradle/
+apps/mobile-controller/build/
+apps/mobile-controller/app/build/
+apps/mobile-controller/local.properties
 *.apk
 *.aab
 *.jks

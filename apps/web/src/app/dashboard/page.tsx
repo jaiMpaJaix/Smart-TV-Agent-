@@ -15,7 +15,26 @@ export const metadata: Metadata = {
 };
 
 interface DashboardPageProps {
-  searchParams: Promise<{ pair?: string }>;
+  searchParams: Promise<{
+    pair?: string;
+    share_url?: string;
+    share_text?: string;
+  }>;
+}
+
+function extractSharedUrl(
+  shareUrl?: string,
+  shareText?: string
+): string | null {
+  const candidates = [shareUrl, shareText];
+  for (const raw of candidates) {
+    if (typeof raw !== "string") continue;
+    const match = raw.match(/https?:\/\/[^\s]+/i);
+    if (match?.[0]) {
+      return match[0].trim();
+    }
+  }
+  return null;
 }
 
 export default async function DashboardPage({
@@ -45,6 +64,7 @@ export default async function DashboardPage({
   const params = await searchParams;
   const initialPairCode =
     typeof params.pair === "string" ? params.pair.trim() : "";
+  const sharedUrl = extractSharedUrl(params.share_url, params.share_text);
 
   const { data, error } = await supabase
     .from("tv_devices")
@@ -52,6 +72,16 @@ export default async function DashboardPage({
     .order("created_at", { ascending: false });
 
   const initialDevices = (data ?? []) as TvDevice[];
+
+  // One-tap Share-to-TV: if user shared a YouTube link and owns 1 TV, go straight to Remote
+  if (sharedUrl && initialDevices.length === 1 && initialDevices[0]) {
+    redirect(
+      `/remote/${initialDevices[0].id}?cast_url=${encodeURIComponent(
+        sharedUrl
+      )}`
+    );
+  }
+
   const initialError = error
     ? `Gagal mengambil perangkat dari database: ${error.message}`
     : null;
@@ -69,6 +99,7 @@ export default async function DashboardPage({
           initialDevices={initialDevices}
           initialError={initialError}
           initialPairCode={initialPairCode}
+          sharedUrl={sharedUrl}
         />
       </main>
     </div>
