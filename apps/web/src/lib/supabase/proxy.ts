@@ -10,6 +10,7 @@ type CookieToSet = {
 };
 
 const PROTECTED_PREFIXES = ["/dashboard", "/remote"];
+const PUBLIC_BYPASS_PATHS = new Set(["/tv", "/hp", "/api/app/version"]);
 
 function isProtectedPath(pathname: string): boolean {
   return PROTECTED_PREFIXES.some(
@@ -21,6 +22,9 @@ export async function updateSupabaseSession(
   request: NextRequest
 ): Promise<NextResponse> {
   const { pathname } = request.nextUrl;
+  if (PUBLIC_BYPASS_PATHS.has(pathname)) {
+    return NextResponse.next({ request });
+  }
   const env = getPublicSupabaseEnv();
 
   if (!env) {

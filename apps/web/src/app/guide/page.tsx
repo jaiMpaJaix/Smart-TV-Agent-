@@ -27,6 +27,7 @@ export const metadata: Metadata = {
     "Panduan langkah demi langkah memasang aplikasi di Google TV, menyambungkan pairing 6 digit, mengaktifkan izin, dan mengontrol TV dari HP lintas jaringan.",
 };
 
+const SHORT_TV_APK_URL = "https://auracast-six.vercel.app/tv";
 const GITHUB_RELEASES_URL =
   "https://github.com/jaiMpaJaix/Smart-TV-Agent-/releases/latest/download/auracast-tv-agent.apk";
 const ADB_COMMAND =
@@ -245,7 +246,12 @@ export default async function GuidePage() {
             </ol>
 
             <CopyCodeBlock
-              label="Tautan unduh langsung APK TV Agent (GitHub Releases)"
+              label="Tautan pendek untuk diketik di Downloader Google TV (mudah)"
+              code={SHORT_TV_APK_URL}
+            />
+
+            <CopyCodeBlock
+              label="Tautan langsung GitHub Releases (alternatif)"
               code={GITHUB_RELEASES_URL}
             />
 
