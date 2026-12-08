@@ -112,7 +112,15 @@ data class CommandPayload(
     val url: String? = null,
     @SerialName("package_name") val packageName: String? = null,
     val text: String? = null,
+    @SerialName("sender_name") val senderName: String? = null,
+    @SerialName("duration_seconds") val durationSeconds: Int? = null,
+    @SerialName("play_sound") val playSound: Boolean? = null,
+    @SerialName("sleep_time") val sleepTime: String? = null,
+    @SerialName("trigger_at_ms") val triggerAtMs: Long? = null,
+    @SerialName("x_ratio") val xRatio: Float? = null,
+    @SerialName("y_ratio") val yRatio: Float? = null,
     @SerialName("auto_skip_enabled") val autoSkipEnabled: Boolean? = null,
+    @SerialName("auto_mute_ads_enabled") val autoMuteAdsEnabled: Boolean? = null,
     @SerialName("preferred_resolution") val preferredResolution: String? = null
 )
 

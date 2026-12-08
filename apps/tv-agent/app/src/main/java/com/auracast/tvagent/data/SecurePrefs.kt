@@ -45,6 +45,31 @@ class SecurePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_SKIP, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_SKIP, value).apply()
 
+    var autoMuteAdsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_MUTE_ADS, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_MUTE_ADS, value).apply()
+
+    var sleepTriggerAtMs: Long
+        get() = prefs.getLong(KEY_SLEEP_TRIGGER_AT_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_SLEEP_TRIGGER_AT_MS, value).apply()
+
+    var sleepTimeLabel: String?
+        get() = prefs.getString(KEY_SLEEP_TIME_LABEL, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            if (value.isNullOrBlank()) {
+                prefs.edit().remove(KEY_SLEEP_TIME_LABEL).apply()
+            } else {
+                prefs.edit().putString(KEY_SLEEP_TIME_LABEL, value).apply()
+            }
+        }
+
+    fun clearScreenTime() {
+        prefs.edit()
+            .remove(KEY_SLEEP_TRIGGER_AT_MS)
+            .remove(KEY_SLEEP_TIME_LABEL)
+            .apply()
+    }
+
     var preferredResolution: String
         get() = prefs.getString(KEY_RESOLUTION, "480p") ?: "480p"
         set(value) = prefs.edit().putString(KEY_RESOLUTION, value).apply()
@@ -94,6 +119,9 @@ class SecurePrefs(context: Context) {
         private const val KEY_DEVICE_SECRET = "device_secret_token"
         private const val KEY_DEVICE_NAME = "device_name"
         private const val KEY_AUTO_SKIP = "auto_skip_enabled"
+        private const val KEY_AUTO_MUTE_ADS = "auto_mute_ads_enabled"
+        private const val KEY_SLEEP_TRIGGER_AT_MS = "sleep_trigger_at_ms"
+        private const val KEY_SLEEP_TIME_LABEL = "sleep_time_label"
         private const val KEY_RESOLUTION = "preferred_resolution"
         private const val KEY_WEB_URL_OVERRIDE = "web_url_override"
     }

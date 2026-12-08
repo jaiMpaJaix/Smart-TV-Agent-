@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -11,12 +17,14 @@ import {
   KeyRound,
   MailCheck,
   RefreshCw,
+  ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 import { GlassButton } from "@/components/glass/GlassButton";
 import { GlassCard } from "@/components/glass/GlassCard";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 
-type AuthMode = "login" | "register" | "reset";
+type AuthMode = "login" | "otp" | "register" | "reset";
 
 interface LoginFormProps {
   supabaseConfigured: boolean;
@@ -25,6 +33,31 @@ interface LoginFormProps {
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PRIMARY_MODES: ReadonlyArray<"login" | "otp" | "register"> = [
+  "login",
+  "otp",
+  "register",
+];
+
+function evaluatePasswordStrength(pwd: string): {
+  level: 0 | 1 | 2 | 3;
+  label: string;
+  colorClass: string;
+} {
+  if (!pwd) return { level: 0, label: "", colorClass: "bg-[#242836]" };
+  let score = 0;
+  if (pwd.length >= 8) score += 1;
+  if (/[A-Za-z]/.test(pwd) && /\d/.test(pwd)) score += 1;
+  if (pwd.length >= 12 || /[^A-Za-z0-9]/.test(pwd)) score += 1;
+
+  if (score <= 1) {
+    return { level: 1, label: "Lemah", colorClass: "bg-[#fb7185]" };
+  }
+  if (score === 2) {
+    return { level: 2, label: "Cukup kuat", colorClass: "bg-[#fbbf24]" };
+  }
+  return { level: 3, label: "Sangat kuat", colorClass: "bg-[#34d399]" };
+}
 
 export function LoginForm({
   supabaseConfigured,
@@ -35,6 +68,8 @@ export function LoginForm({
   const [mode, setMode] = useState<AuthMode>("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [otpSentTo, setOtpSentTo] = useState<string | null>(null);
   const [honeypot, setHoneypot] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
@@ -57,12 +92,16 @@ export function LoginForm({
   const formOpenedAtRef = useRef<number>(0);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
-  const loginTabRef = useRef<HTMLButtonElement>(null);
-  const registerTabRef = useRef<HTMLButtonElement>(null);
+  const otpRef = useRef<HTMLInputElement>(null);
+  const tabRefs = useRef<Record<"login" | "otp" | "register", HTMLButtonElement | null>>({
+    login: null,
+    otp: null,
+    register: null,
+  });
 
   useEffect(() => {
     formOpenedAtRef.current = Date.now();
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -77,8 +116,9 @@ export function LoginForm({
       ? "Masukkan alamat email yang valid, misalnya nama@gmail.com."
       : null;
 
+  const needsPassword = mode === "login" || mode === "register";
   const passwordError =
-    mode !== "reset" && passwordTouched
+    needsPassword && passwordTouched
       ? password.length < 8
         ? "Kata sandi minimal 8 karakter."
         : mode === "register" &&
@@ -86,6 +126,9 @@ export function LoginForm({
         ? "Kata sandi harus mengandung minimal 1 huruf dan 1 angka."
         : null
       : null;
+
+  const passwordStrength =
+    mode === "register" ? evaluatePasswordStrength(password) : null;
 
   function announce(message: string) {
     setLiveAnnouncement("");
@@ -98,23 +141,31 @@ export function LoginForm({
     setMode(nextMode);
     setFormError(null);
     setFormSuccess(null);
+    setOtpCode("");
+    setOtpSentTo(null);
     setEmailEdited(false);
     setPasswordEdited(false);
     setEmailTouched(false);
     setPasswordTouched(false);
-    formOpenedAtRef.current = Date.now();
   }
 
-  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+  function handleTabKeyDown(
+    event: KeyboardEvent<HTMLButtonElement>,
+    current: "login" | "otp" | "register"
+  ) {
+    const idx = PRIMARY_MODES.indexOf(current);
+    if (event.key === "ArrowRight") {
       event.preventDefault();
-      if (mode === "login") {
-        switchMode("register");
-        registerTabRef.current?.focus();
-      } else {
-        switchMode("login");
-        loginTabRef.current?.focus();
-      }
+      const next = PRIMARY_MODES[(idx + 1) % PRIMARY_MODES.length] ?? "login";
+      switchMode(next);
+      tabRefs.current[next]?.focus();
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      const prev =
+        PRIMARY_MODES[(idx - 1 + PRIMARY_MODES.length) % PRIMARY_MODES.length] ??
+        "login";
+      switchMode(prev);
+      tabRefs.current[prev]?.focus();
     }
   }
 
@@ -165,13 +216,13 @@ export function LoginForm({
     const trimmedEmail = email.trim();
     const isEmailValid = EMAIL_PATTERN.test(trimmedEmail);
     const isPasswordValid =
-      mode === "reset" ||
+      !needsPassword ||
       (password.length >= 8 &&
         (mode === "login" ||
           (/[A-Za-z]/.test(password) && /\d/.test(password))));
 
     setEmailTouched(true);
-    if (mode !== "reset") {
+    if (needsPassword) {
       setPasswordTouched(true);
     }
 
@@ -203,7 +254,6 @@ export function LoginForm({
 
     try {
       if (mode === "register") {
-        // Use hardened anti-bot server endpoint (MX check + disposable block + rate limit)
         const response = await fetch("/api/auth/register", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -254,6 +304,58 @@ export function LoginForm({
         return;
       }
 
+      // Modern Passwordless Login (Magic Link + 6-digit OTP Code)
+      if (mode === "otp") {
+        if (otpSentTo && otpCode.trim().length >= 6) {
+          const { error } = await supabase.auth.verifyOtp({
+            email: otpSentTo,
+            token: otpCode.trim(),
+            type: "email",
+          });
+
+          if (error) {
+            const msg =
+              "Kode OTP tidak valid atau sudah kedaluwarsa. Periksa email Anda atau kirim ulang kode baru.";
+            setFormError(msg);
+            announce(msg);
+            return;
+          }
+
+          announce("Verifikasi OTP berhasil. Mengarahkan ke dashboard TV.");
+          router.push("/dashboard");
+          router.refresh();
+          return;
+        }
+
+        const { error } = await supabase.auth.signInWithOtp({
+          email: trimmedEmail,
+          options: {
+            shouldCreateUser: false,
+            emailRedirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
+          },
+        });
+
+        if (error) {
+          const lower = error.message.toLowerCase();
+          const msg =
+            lower.includes("signups not allowed") ||
+            lower.includes("user not found")
+              ? "Email ini belum terdaftar di AuraCast. Pilih tab Daftar terlebih dahulu untuk membuat akun."
+              : error.message;
+          setFormError(msg);
+          announce(msg);
+          return;
+        }
+
+        setOtpSentTo(trimmedEmail);
+        setResendCooldown(60);
+        const msg = `Tautan masuk cepat dan kode 6 digit telah dikirim ke ${trimmedEmail}. Klik tautan di email atau ketik kodenya di bawah.`;
+        setFormSuccess(msg);
+        announce(msg);
+        window.setTimeout(() => otpRef.current?.focus(), 100);
+        return;
+      }
+
       if (mode === "login") {
         const { data, error } = await supabase.auth.signInWithPassword({
           email: trimmedEmail,
@@ -273,7 +375,7 @@ export function LoginForm({
 
           const msg =
             error.message === "Invalid login credentials"
-              ? "Email atau kata sandi salah. Periksa kembali lalu coba lagi."
+              ? "Email atau kata sandi salah. Periksa kembali atau gunakan tab Tanpa Sandi."
               : error.message;
           setFormError(msg);
           announce(msg);
@@ -325,7 +427,7 @@ export function LoginForm({
 
     if (!googleAuthEnabled) {
       setFormError(
-        "Login Google belum diaktifkan pada proyek Supabase ini. Masuk menggunakan email aktif Anda."
+        "Login Google belum diaktifkan pada proyek Supabase ini. Gunakan tab Masuk atau Tanpa Sandi (OTP Email)."
       );
       return;
     }
@@ -354,7 +456,7 @@ export function LoginForm({
       if (error) {
         const lower = error.message.toLowerCase();
         const msg = lower.includes("provider is not enabled")
-          ? "Login Google belum diaktifkan di Supabase Dashboard. Gunakan email aktif terverifikasi."
+          ? "Login Google belum diaktifkan di Supabase Dashboard. Gunakan email aktif atau tab Tanpa Sandi."
           : error.message;
         setFormError(msg);
         announce(msg);
@@ -383,28 +485,50 @@ export function LoginForm({
       : undefined;
 
   return (
-    <GlassCard variant="solid" className="w-full p-6 sm:p-8">
+    <GlassCard variant="solid" className="w-full border-[#2e3446] p-6 sm:p-8">
       <div className="sr-live" aria-live="polite" aria-atomic="true">
         {liveAnnouncement}
+      </div>
+
+      <div className="mb-6 space-y-1.5">
+        <h2 className="text-xl font-bold tracking-tight text-[#f4f6fa]">
+          {mode === "login"
+            ? "Masuk ke AuraCast"
+            : mode === "otp"
+            ? "Masuk Cepat Tanpa Sandi"
+            : mode === "register"
+            ? "Buat Akun AuraCast"
+            : "Atur Ulang Kata Sandi"}
+        </h2>
+        <p className="text-xs leading-relaxed text-[#8e97ab]">
+          {mode === "login"
+            ? "Akses remote Google TV rumah Anda dari HP atau browser mana pun."
+            : mode === "otp"
+            ? "Kami kirim tautan klik-langsung dan kode 6 digit ke email terdaftar Anda."
+            : mode === "register"
+            ? "Gunakan email aktif untuk melindungi akun dari bot dan spam."
+            : "Masukkan email akun Anda untuk menerima tautan reset sandi."}
+        </p>
       </div>
 
       {!supabaseConfigured ? (
         <div
           role="alert"
-          className="mb-6 flex items-start gap-3 rounded-xl border border-[#8a6116] bg-[#241b0b] p-4 text-sm text-[#fcd34d]"
+          className="mb-5 flex items-start gap-3 rounded-xl border border-[#8a6116] bg-[#241b0b] p-4 text-sm text-[#fcd34d]"
         >
           <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
           <div className="min-w-0 flex-1 space-y-1">
             <p className="font-semibold">Konfigurasi Supabase belum aktif</p>
             <p className="break-words text-xs leading-relaxed text-[#fde68a]">
-              Salin{" "}
-              <code className="break-all font-mono">apps/web/.env.example</code>{" "}
-              ke <code className="break-all font-mono">apps/web/.env.local</code>,
-              masukkan kredensial proyek Supabase Anda, lalu jalankan migrasi{" "}
+              Isi{" "}
               <code className="break-all font-mono">
-                supabase/migrations/001_initial_schema.sql
-              </code>
-              .
+                NEXT_PUBLIC_SUPABASE_URL
+              </code>{" "}
+              dan{" "}
+              <code className="break-all font-mono">
+                NEXT_PUBLIC_SUPABASE_ANON_KEY
+              </code>{" "}
+              di <code className="break-all font-mono">apps/web/.env.local</code>.
             </p>
           </div>
         </div>
@@ -414,56 +538,48 @@ export function LoginForm({
         <div
           role="tablist"
           aria-label="Mode autentikasi akun"
-          className="mb-6 grid grid-cols-2 gap-1.5 rounded-xl border border-[#242836] bg-[#0b0c11] p-1"
+          className="mb-6 grid grid-cols-3 gap-1 rounded-xl border border-[#242836] bg-[#0b0c11] p-1"
         >
-          <button
-            ref={loginTabRef}
-            type="button"
-            role="tab"
-            id="tab-login"
-            aria-selected={mode === "login"}
-            aria-controls="panel-auth-form"
-            tabIndex={mode === "login" ? 0 : -1}
-            onClick={() => switchMode("login")}
-            onKeyDown={handleTabKeyDown}
-            className={`min-h-[44px] rounded-lg px-4 text-sm font-semibold transition-colors ${
-              mode === "login"
-                ? "border border-[#636b80] bg-[#191b24] text-[#f4f6fa]"
-                : "border border-transparent text-[#a8b0c2] hover:text-[#f4f6fa]"
-            }`}
-          >
-            Masuk
-          </button>
-
-          <button
-            ref={registerTabRef}
-            type="button"
-            role="tab"
-            id="tab-register"
-            aria-selected={mode === "register"}
-            aria-controls="panel-auth-form"
-            tabIndex={mode === "register" ? 0 : -1}
-            onClick={() => switchMode("register")}
-            onKeyDown={handleTabKeyDown}
-            className={`min-h-[44px] rounded-lg px-4 text-sm font-semibold transition-colors ${
-              mode === "register"
-                ? "border border-[#636b80] bg-[#191b24] text-[#f4f6fa]"
-                : "border border-transparent text-[#a8b0c2] hover:text-[#f4f6fa]"
-            }`}
-          >
-            Buat Akun
-          </button>
+          {(
+            [
+              { id: "login", label: "Masuk" },
+              { id: "otp", label: "Tanpa Sandi" },
+              { id: "register", label: "Daftar" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                tabRefs.current[tab.id] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`tab-${tab.id}`}
+              aria-selected={mode === tab.id}
+              aria-controls="panel-auth-form"
+              tabIndex={mode === tab.id ? 0 : -1}
+              onClick={() => switchMode(tab.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
+              className={`min-h-[44px] rounded-lg px-2 text-xs font-semibold transition-colors sm:text-sm ${
+                mode === tab.id
+                  ? "border border-[#636b80] bg-[#191b24] text-[#f4f6fa]"
+                  : "border border-transparent text-[#a8b0c2] hover:text-[#f4f6fa]"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
       ) : (
         <div className="mb-6 flex items-center justify-between gap-3 border-b border-[#242836] pb-4">
           <div className="flex items-center gap-2 text-[#f4f6fa]">
             <KeyRound className="h-4 w-4 text-[#38bdf8]" aria-hidden="true" />
-            <h2 className="text-base font-semibold">Reset Kata Sandi</h2>
+            <span className="text-sm font-semibold">Reset Kata Sandi</span>
           </div>
           <button
             type="button"
             onClick={() => switchMode("login")}
-            className="min-h-[44px] rounded-lg px-2 text-sm font-medium text-[#38bdf8] hover:underline"
+            className="min-h-[44px] rounded-lg px-2 text-xs font-medium text-[#38bdf8] hover:underline sm:text-sm"
           >
             Kembali masuk
           </button>
@@ -476,9 +592,7 @@ export function LoginForm({
           className="mb-5 flex items-start gap-2.5 rounded-xl border border-[#c93b5a] bg-[#261018] p-3.5 text-sm text-[#fda4af]"
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <div className="min-w-0 flex-1 space-y-2">
-            <p className="break-words">{formError}</p>
-          </div>
+          <p className="min-w-0 flex-1 break-words">{formError}</p>
         </div>
       ) : null}
 
@@ -488,11 +602,10 @@ export function LoginForm({
           className="mb-5 flex items-start gap-2.5 rounded-xl border border-[#1d6f56] bg-[#0c211b] p-3.5 text-sm text-[#6ee7b7]"
         >
           <Check className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span className="break-words">{formSuccess}</span>
+          <span className="min-w-0 flex-1 break-words">{formSuccess}</span>
         </div>
       ) : null}
 
-      {/* Email Verification Pending Box with Resend Action */}
       {pendingVerifyEmail ? (
         <div className="mb-5 space-y-3 rounded-xl border border-[#3a4052] bg-[#0c0d12] p-4">
           <div className="flex items-start gap-2.5">
@@ -509,8 +622,7 @@ export function LoginForm({
                 <strong className="font-mono text-[#f4f6fa]">
                   {pendingVerifyEmail}
                 </strong>{" "}
-                lalu klik tautan konfirmasi. Akun baru dapat masuk ke Dashboard
-                setelah email terverifikasi.
+                lalu klik tautan konfirmasi sebelum masuk ke Dashboard.
               </p>
             </div>
           </div>
@@ -542,13 +654,7 @@ export function LoginForm({
       <div
         id="panel-auth-form"
         role={mode === "reset" ? undefined : "tabpanel"}
-        aria-labelledby={
-          mode === "login"
-            ? "tab-login"
-            : mode === "register"
-            ? "tab-register"
-            : undefined
-        }
+        aria-labelledby={mode === "reset" ? undefined : `tab-${mode}`}
       >
         <form
           key={mode}
@@ -582,8 +688,10 @@ export function LoginForm({
             </label>
             <p id="auth-email-hint" className="mt-1 text-xs text-[#8e97ab]">
               {mode === "register"
-                ? "Wajib email asli yang aktif (email sementara/fiktif ditolak otomatis)."
-                : "Format: nama@domain.com"}
+                ? "Wajib email asli aktif (email fiktif/disposable ditolak otomatis)."
+                : mode === "otp"
+                ? "Masukkan email akun AuraCast Anda untuk menerima kode masuk cepat."
+                : "Contoh: nama@gmail.com"}
             </p>
             <input
               ref={emailRef}
@@ -592,7 +700,7 @@ export function LoginForm({
               type="email"
               autoComplete="username"
               spellCheck={false}
-              enterKeyHint={mode === "reset" ? "done" : "next"}
+              enterKeyHint={needsPassword ? "next" : "done"}
               required
               value={email}
               onChange={(e) => {
@@ -626,7 +734,37 @@ export function LoginForm({
             ) : null}
           </div>
 
-          {mode !== "reset" ? (
+          {mode === "otp" && otpSentTo ? (
+            <div className="space-y-2 rounded-xl border border-[#38bdf8]/40 bg-[#0c1d28] p-4">
+              <label
+                htmlFor="auth-otp-code"
+                className="block text-sm font-medium text-[#f4f6fa]"
+              >
+                Kode Masuk 6 Digit dari Email
+              </label>
+              <p className="text-xs text-[#a8b0c2]">
+                Ketik kode dari email Anda, atau langsung klik tombol tautan
+                masuk di dalam email.
+              </p>
+              <input
+                ref={otpRef}
+                id="auth-otp-code"
+                name="otp"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={8}
+                value={otpCode}
+                onChange={(e) =>
+                  setOtpCode(e.target.value.replace(/[^0-9]/g, ""))
+                }
+                placeholder="123456"
+                className="ac-input font-mono text-lg tracking-[0.3em]"
+              />
+            </div>
+          ) : null}
+
+          {needsPassword ? (
             <div>
               <div className="flex items-center justify-between gap-2">
                 <label
@@ -704,6 +842,29 @@ export function LoginForm({
                 </button>
               </div>
 
+              {passwordStrength && passwordStrength.level > 0 ? (
+                <div className="mt-2 space-y-1">
+                  <div className="grid grid-cols-3 gap-1.5" aria-hidden="true">
+                    {[1, 2, 3].map((step) => (
+                      <span
+                        key={step}
+                        className={`h-1.5 rounded-full transition-colors ${
+                          passwordStrength.level >= step
+                            ? passwordStrength.colorClass
+                            : "bg-[#242836]"
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-[#a8b0c2]">
+                    Kekuatan sandi:{" "}
+                    <strong className="text-[#f4f6fa]">
+                      {passwordStrength.label}
+                    </strong>
+                  </p>
+                </div>
+              ) : null}
+
               {passwordError ? (
                 <p
                   id="auth-password-error"
@@ -725,54 +886,65 @@ export function LoginForm({
             fullWidth
             disabled={submitting || oauthLoading}
           >
-            {submitting
-              ? mode === "register"
-                ? "Memeriksa email & mendaftar..."
-                : "Memproses..."
-              : mode === "login"
-              ? "Masuk ke AuraCast"
-              : mode === "register"
-              ? "Daftar & Kirim Verifikasi Email"
-              : "Kirim Tautan Reset Sandi"}
+            {mode === "otp" ? (
+              <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+            ) : null}
+            <span>
+              {submitting
+                ? mode === "register"
+                  ? "Memeriksa email & mendaftar..."
+                  : "Memproses..."
+                : mode === "login"
+                ? "Masuk ke AuraCast"
+                : mode === "otp"
+                ? otpSentTo && otpCode.trim().length >= 6
+                  ? "Verifikasi Kode & Masuk"
+                  : "Kirim Kode / Magic Link ke Email"
+                : mode === "register"
+                ? "Daftar & Verifikasi Email"
+                : "Kirim Tautan Reset Sandi"}
+            </span>
           </GlassButton>
         </form>
 
-        {mode !== "reset" ? (
-          googleAuthEnabled ? (
-            <>
-              <div className="my-5 flex items-center gap-3">
-                <div className="h-px flex-1 bg-[#242836]" aria-hidden="true" />
-                <span className="text-xs text-[#8e97ab]">atau</span>
-                <div className="h-px flex-1 bg-[#242836]" aria-hidden="true" />
-              </div>
-
-              <GlassButton
-                variant="secondary"
-                fullWidth
-                onClick={handleGoogleSignIn}
-                disabled={submitting || oauthLoading}
-              >
-                <span>
-                  {oauthLoading
-                    ? "Menghubungkan ke Google..."
-                    : "Lanjutkan dengan Google"}
-                </span>
-              </GlassButton>
-            </>
-          ) : (
-            <div className="mt-5 rounded-xl border border-[#242836] bg-[#0c0d12] p-3.5 text-xs leading-relaxed text-[#8e97ab]">
-              Login Google belum diaktifkan di konfigurasi Supabase. Gunakan
-              email aktif terverifikasi di atas, atau lihat{" "}
-              <Link
-                href="/guide#pengelola"
-                className="font-medium text-[#38bdf8] hover:underline"
-              >
-                panduan aktivasi Google OAuth
-              </Link>
-              .
+        {mode !== "reset" && googleAuthEnabled ? (
+          <>
+            <div className="my-5 flex items-center gap-3">
+              <div className="h-px flex-1 bg-[#242836]" aria-hidden="true" />
+              <span className="text-xs text-[#8e97ab]">atau</span>
+              <div className="h-px flex-1 bg-[#242836]" aria-hidden="true" />
             </div>
-          )
+
+            <GlassButton
+              variant="secondary"
+              fullWidth
+              onClick={handleGoogleSignIn}
+              disabled={submitting || oauthLoading}
+            >
+              <span>
+                {oauthLoading
+                  ? "Menghubungkan ke Google..."
+                  : "Lanjutkan dengan Google"}
+              </span>
+            </GlassButton>
+          </>
         ) : null}
+
+        <div className="mt-5 flex items-center justify-between gap-2 border-t border-[#242836] pt-4 text-xs text-[#8e97ab]">
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldCheck
+              className="h-3.5 w-3.5 shrink-0 text-[#34d399]"
+              aria-hidden="true"
+            />
+            <span>Sesi terenkripsi &amp; verifikasi email aktif</span>
+          </span>
+          <Link
+            href="/guide"
+            className="shrink-0 font-medium text-[#38bdf8] hover:underline"
+          >
+            Bantuan
+          </Link>
+        </div>
       </div>
     </GlassCard>
   );

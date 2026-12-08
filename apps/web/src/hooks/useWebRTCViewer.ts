@@ -261,7 +261,10 @@ export function useWebRTCViewer({
 
       setMetrics((prev) => ({ ...prev, turnConfigured }));
 
-      const pc = new RTCPeerConnection({ iceServers });
+      const pc = new RTCPeerConnection({
+        iceServers,
+        iceCandidatePoolSize: 4,
+      });
       pcRef.current = pc;
 
       pc.addTransceiver("video", { direction: "recvonly" });

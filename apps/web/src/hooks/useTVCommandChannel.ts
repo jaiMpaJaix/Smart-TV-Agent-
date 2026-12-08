@@ -26,11 +26,14 @@ export interface TvLivePresence {
   online: boolean;
   screenReady: boolean;
   autoSkip: boolean | null;
+  autoMuteAds: boolean | null;
   accessibilityReady: boolean | null;
   overlayReady: boolean | null;
   androidSdk: number | null;
   androidRelease: string | null;
   appVersion: string | null;
+  sleepAtMs: number | null;
+  sleepLabel: string | null;
 }
 
 export interface SendCommandResult {
@@ -42,25 +45,30 @@ export interface SendCommandResult {
 
 type SignalHandler = (signal: SignalMessage) => void;
 
-const MAX_EVENT_LOG = 15;
+const MAX_EVENT_LOG = 20;
 
 export function useTVCommandChannel(deviceId: string) {
   const [channelState, setChannelState] = useState<ChannelConnectionState>(() =>
     isSupabasePublicConfigured() ? "connecting" : "error"
   );
+  const [reconnectNonce, setReconnectNonce] = useState(0);
   const [presence, setPresence] = useState<TvLivePresence>({
     online: false,
     screenReady: false,
     autoSkip: null,
+    autoMuteAds: null,
     accessibilityReady: null,
     overlayReady: null,
     androidSdk: null,
     androidRelease: null,
     appVersion: null,
+    sleepAtMs: null,
+    sleepLabel: null,
   });
   const [dataChannelOpen, setDataChannelOpen] = useState(false);
   const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null);
   const [adsSkippedCount, setAdsSkippedCount] = useState(0);
+  const [adMutedActive, setAdMutedActive] = useState(false);
   const [events, setEvents] = useState<TvEventMessage[]>([]);
   const [channelError, setChannelError] = useState<string | null>(() =>
     isSupabasePublicConfigured()
@@ -72,6 +80,17 @@ export function useTVCommandChannel(deviceId: string) {
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
   const signalHandlerRef = useRef<SignalHandler | null>(null);
   const pendingTimestampsRef = useRef<Map<string, number>>(new Map());
+  const channelStateRef = useRef<ChannelConnectionState>(channelState);
+
+  useEffect(() => {
+    channelStateRef.current = channelState;
+  }, [channelState]);
+
+  const reconnectChannel = useCallback(() => {
+    setChannelState("connecting");
+    setChannelError(null);
+    setReconnectNonce((prev) => prev + 1);
+  }, []);
 
   const handleIncomingTvEvent = useCallback((raw: unknown) => {
     if (!raw || typeof raw !== "object") return;
@@ -79,6 +98,9 @@ export function useTVCommandChannel(deviceId: string) {
     if (
       evt.type !== "CMD_ACK" &&
       evt.type !== "AD_SKIPPED" &&
+      evt.type !== "AD_MUTED" &&
+      evt.type !== "AD_UNMUTED" &&
+      evt.type !== "SCREEN_TIME_TRIGGERED" &&
       evt.type !== "PERMISSION_REQUIRED" &&
       evt.type !== "ERROR"
     ) {
@@ -106,6 +128,11 @@ export function useTVCommandChannel(deviceId: string) {
 
     if (normalized.type === "AD_SKIPPED") {
       setAdsSkippedCount((prev) => prev + 1);
+      setAdMutedActive(false);
+    } else if (normalized.type === "AD_MUTED") {
+      setAdMutedActive(true);
+    } else if (normalized.type === "AD_UNMUTED") {
+      setAdMutedActive(false);
     }
 
     setEvents((prev) => [normalized, ...prev].slice(0, MAX_EVENT_LOG));
@@ -131,6 +158,10 @@ export function useTVCommandChannel(deviceId: string) {
         screenReady: Boolean(foundTv.screen_ready),
         autoSkip:
           typeof foundTv.auto_skip === "boolean" ? foundTv.auto_skip : null,
+        autoMuteAds:
+          typeof foundTv.auto_mute_ads === "boolean"
+            ? foundTv.auto_mute_ads
+            : null,
         accessibilityReady:
           typeof foundTv.accessibility_ready === "boolean"
             ? foundTv.accessibility_ready
@@ -148,6 +179,14 @@ export function useTVCommandChannel(deviceId: string) {
             : null,
         appVersion:
           typeof foundTv.app_version === "string" ? foundTv.app_version : null,
+        sleepAtMs:
+          typeof foundTv.sleep_at_ms === "number" && foundTv.sleep_at_ms > 0
+            ? foundTv.sleep_at_ms
+            : null,
+        sleepLabel:
+          typeof foundTv.sleep_label === "string" && foundTv.sleep_label.trim()
+            ? foundTv.sleep_label.trim()
+            : null,
       });
     } else {
       setPresence((prev) => ({
@@ -157,6 +196,28 @@ export function useTVCommandChannel(deviceId: string) {
       }));
     }
   }, []);
+
+  // Automatically recover cross-network Realtime session when phone switches Wi-Fi <-> 4G/5G or wakes up
+  useEffect(() => {
+    const handleOnline = () => {
+      reconnectChannel();
+    };
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === "visible" &&
+        channelStateRef.current !== "connected"
+      ) {
+        reconnectChannel();
+      }
+    };
+
+    window.addEventListener("online", handleOnline);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [reconnectChannel]);
 
   useEffect(() => {
     const supabase = createSupabaseBrowserClient();
@@ -208,7 +269,7 @@ export function useTVCommandChannel(deviceId: string) {
         } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
           setChannelState("error");
           setChannelError(
-            "Koneksi channel Realtime terganggu. Mencoba menyambungkan ulang."
+            "Koneksi lintas jaringan Realtime terganggu. Tekan Sambung Ulang jika belum pulih."
           );
         } else if (status === "CLOSED") {
           setChannelState("closed");
@@ -219,7 +280,7 @@ export function useTVCommandChannel(deviceId: string) {
       channelRef.current = null;
       void supabase.removeChannel(channel);
     };
-  }, [deviceId, handleIncomingTvEvent, syncPresenceFromChannel]);
+  }, [deviceId, handleIncomingTvEvent, reconnectNonce, syncPresenceFromChannel]);
 
   const registerSignalHandler = useCallback((handler: SignalHandler | null) => {
     signalHandlerRef.current = handler;
@@ -328,11 +389,21 @@ export function useTVCommandChannel(deviceId: string) {
         };
       }
 
-      const sendStatus = await channel.send({
+      let sendStatus = await channel.send({
         type: "broadcast",
         event: "command",
         payload: command,
       });
+
+      // Retry once after brief backoff for cross-network cellular jitter
+      if (sendStatus !== "ok") {
+        await new Promise((resolve) => window.setTimeout(resolve, 350));
+        sendStatus = await channel.send({
+          type: "broadcast",
+          event: "command",
+          payload: command,
+        });
+      }
 
       if (sendStatus !== "ok") {
         pendingTimestampsRef.current.delete(cmdId);
@@ -340,7 +411,7 @@ export function useTVCommandChannel(deviceId: string) {
           ok: false,
           cmdId,
           transport: "broadcast",
-          error: "Gagal mengirim perintah ke channel Realtime.",
+          error: "Gagal mengirim perintah lintas jaringan. Tekan Sambung Ulang.",
         };
       }
 
@@ -361,9 +432,11 @@ export function useTVCommandChannel(deviceId: string) {
     dataChannelOpen,
     lastLatencyMs,
     adsSkippedCount,
+    adMutedActive,
     events,
     sendCommand,
     sendSignal,
+    reconnectChannel,
     registerSignalHandler,
     attachDataChannel,
   };

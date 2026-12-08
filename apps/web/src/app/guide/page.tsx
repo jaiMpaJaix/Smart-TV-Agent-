@@ -485,44 +485,57 @@ export default async function GuidePage() {
             <p className="text-sm leading-relaxed text-[#a8b0c2]">
               Di Dashboard, klik{" "}
               <strong className="text-[#f4f6fa]">Kelola &amp; Remote</strong>{" "}
-              pada kartu TV tujuan. Ruang kontrol dibagi menjadi 3 tab utama:
+              pada kartu TV tujuan. Di AuraCast 4.0, layar Live View menempel
+              langsung dengan panel kontrol yang terbagi dalam 4 tab utama:
             </p>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
                 <h3 className="text-sm font-semibold text-[#f4f6fa]">
-                  Tab Remote
+                  Tab Remote &amp; Tap Layar Live View
                 </h3>
                 <p className="text-xs leading-relaxed text-[#a8b0c2]">
-                  Navigasi arah (Atas, Bawah, Kiri, Kanan, OK), tombol sistem
-                  (Kembali, Beranda, Aplikasi), kontrol Volume (-, Bisu, +), dan
-                  kolom ketik teks langsung ke kotak pencarian TV.
+                  Navigasi D-Pad (Atas, Bawah, Kiri, Kanan, OK), tombol media
+                  (Putar/Jeda, Maju, Mundur), Volume, pencarian video YouTube
+                  instan, serta tap langsung pada video Live View untuk mengklik
+                  posisi tertentu di TV.
                 </p>
               </div>
 
               <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
                 <h3 className="text-sm font-semibold text-[#f4f6fa]">
-                  Tab Quick Cast
+                  Tab Pesan &amp; Screen Time (Baru 4.0)
+                </h3>
+                <p className="text-xs leading-relaxed text-[#a8b0c2]">
+                  Kirim pesan notifikasi mengambang dari HP langsung ke pojok
+                  layar TV (di atas YouTube/Netflix) dan atur jam tidur otomatis
+                  TV (misal 21:00) lengkap dengan pengingat 2 menit sebelumnya.
+                </p>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
+                <h3 className="text-sm font-semibold text-[#f4f6fa]">
+                  Tab Putar &amp; Preset Favorit
                 </h3>
                 <p className="text-xs leading-relaxed text-[#a8b0c2]">
                   Tempel tautan video atau playlist YouTube lalu klik{" "}
-                  <strong>Putar di TV</strong>. Anda juga bisa menyimpan daftar{" "}
-                  <strong>Preset Favorit</strong> (contoh: Pengajian, Berita,
-                  Musik) agar keluarga dapat memutar tontonan dalam 1 klik.
+                  <strong>Putar di TV</strong>, buka aplikasi TV cepat, atau
+                  simpan <strong>Preset Favorit</strong> keluarga untuk 1 klik
+                  putar.
                 </p>
               </div>
 
               <div className="space-y-2 rounded-xl border border-[#242836] bg-[#0c0d12] p-4">
                 <h3 className="text-sm font-semibold text-[#f4f6fa]">
-                  Tab Setelan &amp; Live View
+                  Tab Setelan, Auto-Mute &amp; Auto-Skip
                 </h3>
                 <p className="text-xs leading-relaxed text-[#a8b0c2]">
-                  Klik <strong>Mulai Live View</strong> saat perlu melihat layar
-                  TV (hemat kuota: otomatis mati saat tab ditutup atau idle 5
-                  menit). Nyalakan atau matikan{" "}
-                  <strong>Auto-Skip Iklan YouTube</strong> dan pilih resolusi{" "}
-                  <code className="font-mono text-[#f4f6fa]">480p</code> atau{" "}
-                  <code className="font-mono text-[#f4f6fa]">720p</code>.
+                  Nyalakan <strong>Auto-Mute Iklan</strong> agar suara TV
+                  otomatis senyap selama iklan YouTube, aktifkan{" "}
+                  <strong>Auto-Skip</strong>, pilih resolusi{" "}
+                  <code className="font-mono text-[#f4f6fa]">480p</code> /{" "}
+                  <code className="font-mono text-[#f4f6fa]">720p</code>, atau
+                  kirim update OTA langsung ke TV.
                 </p>
               </div>
             </div>

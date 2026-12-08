@@ -116,6 +116,16 @@
             android:textSize="26sp"
             android:textStyle="bold" />
 
+        <TextView
+            android:id="@+id/loadingVersionText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:fontFamily="monospace"
+            android:text="v4.0.0"
+            android:textColor="#38BDF8"
+            android:textSize="12sp" />
+
         <ProgressBar
             android:layout_width="36dp"
             android:layout_height="36dp"

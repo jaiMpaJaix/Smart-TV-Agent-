@@ -13,6 +13,8 @@ import com.auracast.tvagent.data.SecurePrefs
 import com.auracast.tvagent.data.TvCommandMessage
 import com.auracast.tvagent.data.TvEventMessage
 import com.auracast.tvagent.service.AuraCastAccessibilityService
+import com.auracast.tvagent.service.ScreenTimeManager
+import com.auracast.tvagent.ui.TvOverlayMessageManager
 import com.auracast.tvagent.update.AppUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +24,7 @@ import kotlinx.coroutines.launch
 class CommandDispatcher(
     private val context: Context,
     private val prefs: SecurePrefs,
+    private val screenTimeManager: ScreenTimeManager,
     private val onConfigChanged: () -> Unit,
     private val onAsyncEvent: (TvEventMessage) -> Unit = {}
 ) {
@@ -45,7 +48,12 @@ class CommandDispatcher(
             "SKIP_AD" -> handleManualSkipAd(command)
             "GLOBAL" -> handleGlobal(command)
             "DPAD" -> handleDpad(command)
+            "TAP_SCREEN" -> handleTapScreen(command)
             "TEXT_INPUT" -> handleTextInput(command)
+            "SHOW_MESSAGE" -> handleShowMessage(command)
+            "SET_SCREEN_TIME" -> handleSetScreenTime(command)
+            "CANCEL_SCREEN_TIME" -> handleCancelScreenTime(command)
+            "SLEEP_NOW" -> handleSleepNow(command)
             "DIAGNOSE" -> handleDiagnose(command)
             "TRIGGER_UPDATE" -> handleTriggerUpdate(command)
             "CONFIG" -> handleConfig(command)
@@ -455,10 +463,96 @@ class CommandDispatcher(
         )
     }
 
+    private suspend fun handleTapScreen(command: TvCommandMessage): TvEventMessage {
+        val service = AuraCastAccessibilityService.instance
+            ?: return TvEventMessage(
+                type = "PERMISSION_REQUIRED",
+                cmdId = command.id,
+                message = "Aktifkan layanan Aksesibilitas AuraCast di TV untuk fitur tap layar langsung."
+            )
+
+        val x = command.payload.xRatio ?: return TvEventMessage(
+            type = "ERROR",
+            cmdId = command.id,
+            message = "Koordinat tap x kosong."
+        )
+        val y = command.payload.yRatio ?: return TvEventMessage(
+            type = "ERROR",
+            cmdId = command.id,
+            message = "Koordinat tap y kosong."
+        )
+
+        val (ok, detail) = service.tapNormalizedCoordinates(x, y)
+        return TvEventMessage(
+            type = if (ok) "CMD_ACK" else "ERROR",
+            cmdId = command.id,
+            message = detail
+        )
+    }
+
+    private suspend fun handleShowMessage(command: TvCommandMessage): TvEventMessage {
+        val text = command.payload.text?.trim().orEmpty()
+        if (text.isBlank()) {
+            return TvEventMessage(
+                type = "ERROR",
+                cmdId = command.id,
+                message = "Teks pesan tidak boleh kosong."
+            )
+        }
+
+        val res = TvOverlayMessageManager.showMessage(
+            context = context.applicationContext,
+            message = text,
+            senderName = command.payload.senderName,
+            durationSeconds = command.payload.durationSeconds ?: 12,
+            playSound = command.payload.playSound ?: true
+        )
+        return TvEventMessage(
+            type = if (res.displayed) "CMD_ACK" else "ERROR",
+            cmdId = command.id,
+            message = res.detail
+        )
+    }
+
+    private fun handleSetScreenTime(command: TvCommandMessage): TvEventMessage {
+        val (ok, detail) = screenTimeManager.schedule(
+            sleepTimeLabel = command.payload.sleepTime,
+            triggerAtMs = command.payload.triggerAtMs
+        )
+        return TvEventMessage(
+            type = if (ok) "CMD_ACK" else "ERROR",
+            cmdId = command.id,
+            message = detail
+        )
+    }
+
+    private fun handleCancelScreenTime(command: TvCommandMessage): TvEventMessage {
+        val detail = screenTimeManager.cancel()
+        return TvEventMessage(
+            type = "CMD_ACK",
+            cmdId = command.id,
+            message = detail
+        )
+    }
+
+    private suspend fun handleSleepNow(command: TvCommandMessage): TvEventMessage {
+        val (ok, detail) = screenTimeManager.sleepNow("Perintah HP")
+        return TvEventMessage(
+            type = if (ok) "SCREEN_TIME_TRIGGERED" else "ERROR",
+            cmdId = command.id,
+            message = detail
+        )
+    }
+
     private fun handleConfig(command: TvCommandMessage): TvEventMessage {
         command.payload.autoSkipEnabled?.let { enabled ->
             prefs.autoSkipEnabled = enabled
             AuraCastAccessibilityService.setAutoSkipEnabled(enabled)
+        }
+
+        command.payload.autoMuteAdsEnabled?.let { enabled ->
+            prefs.autoMuteAdsEnabled = enabled
+            AuraCastAccessibilityService.setAutoMuteAdsEnabled(enabled)
         }
 
         command.payload.preferredResolution?.let { res ->

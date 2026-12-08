@@ -15,6 +15,7 @@ import { GlassButton } from "@/components/glass/GlassButton";
 import { GlassCard } from "@/components/glass/GlassCard";
 import { StatusBadge } from "@/components/glass/StatusBadge";
 import { PairingDialog } from "@/components/pairing/PairingDialog";
+import { VersionBadgeBox } from "@/components/version/VersionBadgeBox";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { formatRelativeSeen, getDeviceStatus } from "@/lib/devices/status";
 import { TV_DEVICE_PUBLIC_COLUMNS, type TvDevice } from "@/types/database";
@@ -157,6 +158,8 @@ export function DashboardClient({
           </GlassButton>
         </div>
       </section>
+
+      <VersionBadgeBox compact />
 
       {sharedUrl ? (
         <GlassCard

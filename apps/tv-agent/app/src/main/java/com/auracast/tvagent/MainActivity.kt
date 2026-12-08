@@ -727,7 +727,7 @@ private fun PairedStatusScreen(
             )
 
             PermissionChecklistRow(
-                title = "2. Tampilkan di Atas Aplikasi Lain (Wajib agar Link YouTube & Pencarian dari HP langsung terbuka)",
+                title = "2. Tampilkan di Atas Aplikasi Lain (Pesan Mengambang TV, Link YouTube & Pencarian instan)",
                 granted = overlayEnabled,
                 actionLabel = if (overlayEnabled) "Izin Aktif" else "Aktifkan Overlay",
                 onClick = onOpenOverlaySettings
@@ -755,7 +755,7 @@ private fun PairedStatusScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "Auto-Skip Iklan YouTube Lokal: ${if (serviceState.autoSkipEnabled) "Aktif" else "Nonaktif"}",
+                        text = "Auto-Skip: ${if (serviceState.autoSkipEnabled) "Aktif" else "Nonaktif"} · Auto-Mute Iklan: ${if (serviceState.autoMuteAdsEnabled) "Aktif" else "Nonaktif"}${if (!serviceState.sleepTimeLabel.isNullOrBlank()) " · Tidur ${serviceState.sleepTimeLabel}" else ""}",
                         color = TextPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium
@@ -769,10 +769,11 @@ private fun PairedStatusScreen(
                 }
 
                 Text(
-                    text = "ID: ${prefs.deviceId?.take(8) ?: "-"}",
-                    color = TextMuted,
+                    text = "v${BuildConfig.VERSION_NAME} · ID ${prefs.deviceId?.take(6) ?: "-"}",
+                    color = AccentCyan,
                     fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }

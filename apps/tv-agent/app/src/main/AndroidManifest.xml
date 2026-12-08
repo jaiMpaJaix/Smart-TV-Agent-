@@ -12,6 +12,7 @@
     <!-- Network & Auto-start permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
@@ -77,6 +78,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Fallback full-screen black sleep screen for OEM TVs that ignore GLOBAL_ACTION_LOCK_SCREEN -->
+        <activity
+            android:name=".ui.SleepGuardActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.AuraCastTv" />
+
         <!-- Persistent Foreground Service: Headless Realtime + On-Demand WebRTC MediaProjection -->
         <service
             android:name=".service.RemoteControlService"
@@ -84,10 +94,10 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection|dataSync" />
 
-        <!-- Accessibility Service: D-Pad focus navigation, Global actions, Text input & Local Auto-Skip -->
+        <!-- Accessibility Service: D-Pad focus navigation, Global actions, Text input, Auto-Skip & Auto-Mute -->
         <service
             android:name=".service.AuraCastAccessibilityService"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/accessibility_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>

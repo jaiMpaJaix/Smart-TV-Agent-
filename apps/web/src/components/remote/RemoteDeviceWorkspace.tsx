@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -13,20 +14,27 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
+  Clock,
   Copy,
   Download,
   Gamepad2,
+  MessageSquare,
   Play,
+  RefreshCw,
   Settings2,
   ShieldCheck,
   Trash2,
+  VolumeX,
 } from "lucide-react";
 import type { AppVersionManifest } from "@/app/api/app/version/route";
 import { GlassButton } from "@/components/glass/GlassButton";
 import { GlassCard } from "@/components/glass/GlassCard";
 import { QuickCastBar } from "@/components/remote/QuickCastBar";
+import { ScreenTimePanel } from "@/components/remote/ScreenTimePanel";
 import { TactileDPad } from "@/components/remote/TactileDPad";
+import { TvMessagePanel } from "@/components/remote/TvMessagePanel";
 import { VideoViewport } from "@/components/remote/VideoViewport";
+import { VersionBadgeBox } from "@/components/version/VersionBadgeBox";
 import { useTVCommandChannel } from "@/hooks/useTVCommandChannel";
 import { useWebRTCViewer } from "@/hooks/useWebRTCViewer";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -41,7 +49,11 @@ import type {
   QuickShortcut,
   TvDevice,
 } from "@/types/database";
-import type { CommandAction, RemoteKey } from "@/types/protocol";
+import {
+  AURACAST_APP_VERSION,
+  type CommandAction,
+  type RemoteKey,
+} from "@/types/protocol";
 
 interface RemoteDeviceWorkspaceProps {
   initialDevice: TvDevice;
@@ -49,12 +61,12 @@ interface RemoteDeviceWorkspaceProps {
   initialCastUrl?: string | null;
 }
 
-type ControlTab = "remote" | "cast" | "settings";
+type ControlTab = "remote" | "tools" | "cast" | "settings";
 
 const ADB_COMMAND =
   "adb shell appops set com.auracast.tvagent PROJECT_MEDIA allow";
 
-const TAB_ORDER: ControlTab[] = ["remote", "cast", "settings"];
+const TAB_ORDER: ControlTab[] = ["remote", "tools", "cast", "settings"];
 
 export function RemoteDeviceWorkspace({
   initialDevice,
@@ -71,6 +83,7 @@ export function RemoteDeviceWorkspace({
   );
 
   const [nameInput, setNameInput] = useState(initialDevice.name);
+  const [autoMutePreference, setAutoMutePreference] = useState(true);
   const [savingName, setSavingName] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -89,6 +102,7 @@ export function RemoteDeviceWorkspace({
 
   const tabRefs = useRef<Record<ControlTab, HTMLButtonElement | null>>({
     remote: null,
+    tools: null,
     cast: null,
     settings: null,
   });
@@ -100,9 +114,11 @@ export function RemoteDeviceWorkspace({
     activeTransport,
     lastLatencyMs,
     adsSkippedCount,
+    adMutedActive,
     events,
     sendCommand,
     sendSignal,
+    reconnectChannel,
     registerSignalHandler,
     attachDataChannel,
   } = useTVCommandChannel(device.id);
@@ -154,6 +170,55 @@ export function RemoteDeviceWorkspace({
     };
   }, []);
 
+  const handleSendKey = useCallback(
+    async (action: CommandAction, key: RemoteKey) => {
+      bumpActivity();
+      setError(null);
+      const result = await sendCommand(action, { key });
+      if (!result.ok && result.error) {
+        setError(result.error);
+      }
+    },
+    [bumpActivity, sendCommand]
+  );
+
+  // Desktop keyboard shortcuts while viewing Live TV screen (only when not typing in an input)
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (channelState !== "connected" || confirmDeleteOpen) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        void handleSendKey("DPAD", "UP");
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        void handleSendKey("DPAD", "DOWN");
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        void handleSendKey("DPAD", "LEFT");
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        void handleSendKey("DPAD", "RIGHT");
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        void handleSendKey("GLOBAL", "BACK");
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [channelState, confirmDeleteOpen, handleSendKey]);
+
   // Combine live Supabase Realtime Presence with persisted DB heartbeat status
   const dbStatus = getDeviceStatus(device);
   let connectionState: DeviceConnectionState = dbStatus.state;
@@ -176,6 +241,11 @@ export function RemoteDeviceWorkspace({
     presence.online && presence.autoSkip !== null
       ? presence.autoSkip
       : device.auto_skip_enabled;
+
+  const effectiveAutoMuteAds =
+    presence.online && presence.autoMuteAds !== null
+      ? presence.autoMuteAds
+      : autoMutePreference;
 
   const isLegacyTvAgent =
     presence.online &&
@@ -219,10 +289,13 @@ export function RemoteDeviceWorkspace({
     }
   }
 
-  async function handleSendKey(action: CommandAction, key: RemoteKey) {
+  async function handleTapScreen(xRatio: number, yRatio: number) {
     bumpActivity();
     setError(null);
-    const result = await sendCommand(action, { key });
+    const result = await sendCommand("TAP_SCREEN", {
+      x_ratio: xRatio,
+      y_ratio: yRatio,
+    });
     if (!result.ok && result.error) {
       setError(result.error);
     }
@@ -261,6 +334,63 @@ export function RemoteDeviceWorkspace({
     }
   }
 
+  async function handleSendTvMessage(options: {
+    text: string;
+    senderName: string;
+    durationSeconds: number;
+    playSound: boolean;
+  }) {
+    bumpActivity();
+    setError(null);
+    const result = await sendCommand("SHOW_MESSAGE", {
+      text: options.text,
+      sender_name: options.senderName,
+      duration_seconds: options.durationSeconds,
+      play_sound: options.playSound,
+    });
+    if (!result.ok && result.error) {
+      setError(result.error);
+    } else {
+      setFeedback(`Pesan "${options.text}" dikirim ke layar TV.`);
+    }
+  }
+
+  async function handleScheduleSleep(sleepTimeLabel: string, triggerAtMs: number) {
+    bumpActivity();
+    setError(null);
+    const result = await sendCommand("SET_SCREEN_TIME", {
+      sleep_time: sleepTimeLabel,
+      trigger_at_ms: triggerAtMs,
+    });
+    if (!result.ok && result.error) {
+      setError(result.error);
+    } else {
+      setFeedback(`Jadwal tidur TV diatur ke pukul ${sleepTimeLabel}.`);
+    }
+  }
+
+  async function handleCancelSleep() {
+    bumpActivity();
+    setError(null);
+    const result = await sendCommand("CANCEL_SCREEN_TIME", {});
+    if (!result.ok && result.error) {
+      setError(result.error);
+    } else {
+      setFeedback("Permintaan pembatalan Screen Time dikirim ke TV.");
+    }
+  }
+
+  async function handleSleepNow() {
+    bumpActivity();
+    setError(null);
+    const result = await sendCommand("SLEEP_NOW", {});
+    if (!result.ok && result.error) {
+      setError(result.error);
+    } else {
+      setFeedback("Perintah mode tidur dikirim ke Google TV.");
+    }
+  }
+
   async function handleDiagnoseTv() {
     bumpActivity();
     setError(null);
@@ -268,7 +398,7 @@ export function RemoteDeviceWorkspace({
     if (!result.ok && result.error) {
       setError(result.error);
     } else {
-      setFeedback("Permintaan diagnosa dikirim ke TV. Lihat hasil di Log Respons TV Agent.");
+      setFeedback("Permintaan diagnosa dikirim ke TV. Cek Log Respons di bawah.");
     }
   }
 
@@ -282,7 +412,7 @@ export function RemoteDeviceWorkspace({
         setError(result.error);
       } else {
         setFeedback(
-          `Perintah unduh update v${latestRelease?.latestVersion ?? "terbaru"} dikirim ke TV. Pantau progres di Log Respons TV Agent.`
+          `Perintah unduh update v${latestRelease?.latestVersion ?? AURACAST_APP_VERSION} dikirim ke TV.`
         );
       }
     } finally {
@@ -299,7 +429,7 @@ export function RemoteDeviceWorkspace({
     } else {
       setFeedback(
         label
-          ? `Memutar preset "${label}" di TV.`
+          ? `Memutar "${label}" di TV.`
           : "Perintah putar tautan dikirim ke TV."
       );
     }
@@ -391,6 +521,25 @@ export function RemoteDeviceWorkspace({
     }
   }
 
+  async function handleToggleAutoMuteAds() {
+    bumpActivity();
+    const nextValue = !effectiveAutoMuteAds;
+    setAutoMutePreference(nextValue);
+    setError(null);
+    const result = await sendCommand("CONFIG", {
+      auto_mute_ads_enabled: nextValue,
+    });
+    if (!result.ok && result.error) {
+      setError(result.error);
+    } else {
+      setFeedback(
+        nextValue
+          ? "Auto-Mute iklan YouTube diaktifkan (suara TV otomatis senyap saat iklan)."
+          : "Auto-Mute iklan YouTube dinonaktifkan."
+      );
+    }
+  }
+
   async function handleResolutionChange(resolution: PreferredResolution) {
     if (resolution === device.preferred_resolution) return;
     bumpActivity();
@@ -421,7 +570,6 @@ export function RemoteDeviceWorkspace({
 
       setFeedback(`Preferensi resolusi diatur ke ${resolution}.`);
 
-      // If currently streaming, seamlessly restart with new resolution
       if (viewerState === "streaming") {
         void startStream(resolution);
       }
@@ -469,9 +617,9 @@ export function RemoteDeviceWorkspace({
   }
 
   return (
-    <div className="space-y-5">
-      {/* Top breadcrumb & device identity */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#242836] pb-4">
+    <div className="space-y-4">
+      {/* Compact Device Header & Quick Toggles (zero collisions on mobile 375px) */}
+      <div className="flex flex-col gap-3 border-b border-[#242836] pb-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0 space-y-1">
           <Link
             href="/dashboard"
@@ -481,50 +629,99 @@ export function RemoteDeviceWorkspace({
             <span>Kembali ke Daftar TV</span>
           </Link>
 
-          <h1 className="truncate text-[clamp(1.25rem,2.4vw,1.75rem)] font-bold tracking-tight text-[#f4f6fa]">
+          <h1 className="truncate text-[clamp(1.25rem,2.4vw,1.625rem)] font-bold tracking-tight text-[#f4f6fa]">
             {device.name}
           </h1>
           <p className="text-xs text-[#8e97ab]">
             {device.device_model ?? "Google TV"} ·{" "}
             {presence.online
-              ? "Tersambung via Realtime"
+              ? "Tersambung lintas jaringan"
               : `Terakhir aktif: ${formatRelativeSeen(device.last_seen_at)}`}
             {presence.online && presence.appVersion
-              ? ` · TV Agent v${presence.appVersion}`
+              ? ` · TV v${presence.appVersion}`
               : ""}
             {presence.online && presence.androidRelease
               ? ` (Android ${presence.androidRelease})`
               : ""}
             {adsSkippedCount > 0
-              ? ` · ${adsSkippedCount} iklan dilewati sesi ini`
+              ? ` · ${adsSkippedCount} iklan dilewati`
               : ""}
           </p>
         </div>
 
-        {/* Quick Auto-Skip toggle visible on mobile & desktop */}
-        <div className="flex items-center gap-2.5">
+        {/* Quick 1-tap switches (Auto-Skip, Auto-Mute Ads, Reconnect) */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             role="switch"
             aria-checked={effectiveAutoSkip}
             disabled={savingConfig}
             onClick={() => void handleToggleAutoSkip()}
-            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
               effectiveAutoSkip
                 ? "border-[#1d6f56] bg-[#0c211b] text-[#6ee7b7]"
                 : "border-[#636b80] bg-[#191b24] text-[#a8b0c2]"
             }`}
           >
             <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Auto-Skip: {effectiveAutoSkip ? "Aktif" : "Mati"}</span>
+            <span>Skip: {effectiveAutoSkip ? "On" : "Off"}</span>
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={effectiveAutoMuteAds}
+            disabled={channelState !== "connected"}
+            onClick={() => void handleToggleAutoMuteAds()}
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+              adMutedActive
+                ? "border-[#8a6116] bg-[#241b0b] text-[#fcd34d]"
+                : effectiveAutoMuteAds
+                ? "border-[#1d6f56] bg-[#0c211b] text-[#6ee7b7]"
+                : "border-[#636b80] bg-[#191b24] text-[#a8b0c2]"
+            }`}
+          >
+            <VolumeX className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              {adMutedActive
+                ? "Iklan Dibisukan"
+                : `Mute Iklan: ${effectiveAutoMuteAds ? "On" : "Off"}`}
+            </span>
+          </button>
+
+          {presence.sleepLabel ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab("tools")}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#8a6116] bg-[#241b0b] px-3 font-mono text-xs font-semibold text-[#fcd34d]"
+            >
+              <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Tidur {presence.sleepLabel}</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={reconnectChannel}
+            aria-label="Sambungkan ulang koneksi lintas jaringan"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#636b80] bg-[#191b24] px-3 text-xs font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3]"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 shrink-0 ${
+                channelState === "connecting" ? "animate-spin text-[#38bdf8]" : ""
+              }`}
+              aria-hidden="true"
+            />
+            <span>Sambung Ulang</span>
           </button>
         </div>
       </div>
 
+      {/* Contextual Alerts & Update Banners */}
       {pendingCastUrl ? (
         <GlassCard
           variant="solid"
-          className="border-[#38bdf8] bg-[#0c1d28] p-4 sm:p-5"
+          className="border-[#38bdf8] bg-[#0c1d28] p-4"
         >
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 space-y-1">
@@ -571,16 +768,15 @@ export function RemoteDeviceWorkspace({
             </p>
             <p>
               Hapus (Uninstall) AuraCast lama di Google TV satu kali, lalu instal
-              APK TV Agent v{latestRelease?.latestVersion ?? "2.1.0"} agar D-Pad,
-              tautan YouTube, pencarian, Auto-Skip, dan fitur auto-update dalam
-              aplikasi berjalan penuh.
+              APK TV Agent v{latestRelease?.latestVersion ?? AURACAST_APP_VERSION} agar
+              Pesan TV, Screen Time, Auto-Mute Iklan, dan D-Pad 4.0 berjalan penuh.
             </p>
           </div>
         </div>
       ) : tvHasUpdate && !updateBannerDismissed && latestRelease ? (
         <GlassCard
           variant="solid"
-          className="border-[#38bdf8] bg-[#0c1d28] p-4 sm:p-5"
+          className="border-[#38bdf8] bg-[#0c1d28] p-4"
         >
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 space-y-1">
@@ -590,8 +786,8 @@ export function RemoteDeviceWorkspace({
               </p>
               <p className="text-xs leading-relaxed text-[#a8b0c2]">
                 {tvSupportsRemoteOta
-                  ? "Kirim update langsung ke Google TV tanpa perlu membuka Downloader atau mengetik URL."
-                  : "Pasang v2.1.0 satu kali di TV agar semua pembaruan berikutnya otomatis cukup 1 klik dari dalam aplikasi TV atau HP."}
+                  ? "Kirim update 4.0 langsung ke Google TV dalam 1 klik tanpa membuka Downloader."
+                  : "Pasang versi terbaru di TV agar semua fitur AuraCast 4.0 dan auto-update aktif."}
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -603,9 +799,7 @@ export function RemoteDeviceWorkspace({
                 >
                   <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>
-                    {sendingUpdate
-                      ? "Mengirim..."
-                      : "Kirim Update ke TV Sekarang"}
+                    {sendingUpdate ? "Mengirim..." : "Kirim Update ke TV"}
                   </span>
                 </GlassButton>
               ) : (
@@ -614,7 +808,7 @@ export function RemoteDeviceWorkspace({
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#38bdf8] bg-[#38bdf8] px-4 text-xs font-semibold text-[#04131c] hover:bg-[#5ccbff]"
                 >
                   <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Lihat Cara Update v{latestRelease.latestVersion}</span>
+                  <span>Panduan Update</span>
                 </Link>
               )}
               <GlassButton
@@ -639,9 +833,9 @@ export function RemoteDeviceWorkspace({
               Izin Aksesibilitas AuraCast di Google TV belum aktif
             </p>
             <p>
-              Buka Setelan Google TV &gt; Sistem &gt; Aksesibilitas &gt;
-              Layanan, lalu aktifkan AuraCast Kontrol TV &amp; Auto-Skip agar
-              tombol D-Pad, OK, Kembali, dan Auto-Skip iklan berfungsi.
+              Aktifkan AuraCast Kontrol TV &amp; Auto-Skip di Setelan Google TV
+              agar D-Pad, Tap Layar, Auto-Mute, Auto-Skip, dan Screen Time
+              berfungsi penuh.
             </p>
           </div>
         </div>
@@ -658,9 +852,9 @@ export function RemoteDeviceWorkspace({
               Izin Tampilkan di Atas Aplikasi Lain (Overlay) di TV belum aktif
             </p>
             <p>
-              Buka aplikasi AuraCast di Google TV lalu klik Aktifkan Overlay
-              agar tautan YouTube, hasil pencarian video, dan aplikasi TV dari
-              HP selalu terbuka instan dari latar belakang.
+              Buka aplikasi AuraCast di TV lalu tekan Aktifkan Overlay agar
+              Pesan Layar TV tampil mengambang di atas YouTube/Netflix dan link
+              video langsung terbuka.
             </p>
           </div>
         </div>
@@ -715,27 +909,27 @@ export function RemoteDeviceWorkspace({
       {feedback ? (
         <div
           role="status"
-          className="flex items-center justify-between gap-2.5 rounded-xl border border-[#1d6f56] bg-[#0c211b] px-4 py-3 text-sm text-[#6ee7b7]"
+          className="flex items-center justify-between gap-2.5 rounded-xl border border-[#1d6f56] bg-[#0c211b] px-4 py-2.5 text-xs sm:text-sm text-[#6ee7b7]"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{feedback}</span>
+            <span className="break-words">{feedback}</span>
           </div>
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="inline-flex min-h-[44px] items-center rounded-lg px-2 text-xs text-[#a7f3d0] hover:bg-[#133329]"
+            className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg px-2 text-xs text-[#a7f3d0] hover:bg-[#133329]"
           >
             Tutup
           </button>
         </div>
       ) : null}
 
-      {/* Main Split Workspace: Desktop 65%/35% | Mobile Sticky Video + Ergonomic Controls */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-        {/* Left 65% (8 cols): Live Viewport (sticky on mobile when streaming) + Real TV Event Log */}
-        <section className="space-y-5 lg:col-span-7 xl:col-span-8">
-          <div className="sticky top-[68px] z-20 lg:static">
+      {/* UNIFIED REMOTE COCKPIT 4.0: Live Screen fused directly with Navigation Controls */}
+      <div className="overflow-hidden rounded-2xl border border-[#2c3244] bg-[#111218]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 lg:divide-x lg:divide-[#242836]">
+          {/* Attached Live Screen Stage (sticky on mobile so D-Pad stays right underneath!) */}
+          <section className="sticky top-16 z-20 border-b border-[#242836] bg-[#111218] lg:static lg:col-span-7 lg:border-b-0 xl:col-span-8">
             <VideoViewport
               deviceName={device.name}
               connectionState={connectionState}
@@ -750,159 +944,69 @@ export function RemoteDeviceWorkspace({
               streamError={streamError}
               idleWarning={idleWarning}
               metrics={metrics}
+              embedded
               onStartStream={() => void startStream(device.preferred_resolution)}
               onStopStream={() => void stopStream(true)}
               onExtendIdle={bumpActivity}
+              onTapScreen={(x, y) => void handleTapScreen(x, y)}
             />
-          </div>
 
-          {/* Live Event Log from TV Agent (real events only) */}
-          <GlassCard variant="muted" className="p-4 sm:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242836] pb-3">
-              <div className="flex items-center gap-2.5">
-                <h2 className="text-sm font-semibold text-[#f4f6fa]">
-                  Log Respons TV Agent
-                </h2>
-                <button
-                  type="button"
-                  disabled={channelState !== "connected"}
-                  onClick={() => void handleDiagnoseTv()}
-                  className="inline-flex min-h-[44px] items-center rounded-lg border border-[#636b80] bg-[#191b24] px-3 text-xs font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3] disabled:opacity-50"
-                >
-                  Cek Status TV
-                </button>
-              </div>
-              <span className="font-mono text-xs text-[#8e97ab]">
-                Channel:{" "}
-                {channelState === "connected"
-                  ? "Terhubung"
-                  : channelState === "connecting"
-                  ? "Menyambungkan..."
-                  : "Terputus"}
+            <div className="hidden items-center justify-between gap-3 border-t border-[#242836] bg-[#0b0c11] px-4 py-2.5 text-xs text-[#8e97ab] lg:flex">
+              <span>
+                Pintasan keyboard laptop: Panah = D-Pad · Esc = Kembali · Klik
+                langsung pada video = Tap TV
+              </span>
+              <span className="font-mono text-[#a8b0c2]">
+                Web v{AURACAST_APP_VERSION}
               </span>
             </div>
+          </section>
 
-            {events.length === 0 ? (
-              <p className="mt-3 text-xs leading-relaxed text-[#8e97ab]">
-                Belum ada respons dari TV pada sesi ini. Saat TV Agent menerima
-                perintah atau melewati iklan YouTube otomatis, log real-time
-                akan tampil di sini.
-              </p>
-            ) : (
-              <ul className="mt-3 space-y-2 text-xs">
-                {events.map((evt, index) => (
-                  <li
-                    key={`${evt.timestamp}-${evt.cmd_id ?? index}`}
-                    className="flex items-start justify-between gap-3 rounded-lg border border-[#242836] bg-[#111218] px-3 py-2"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <span
-                        className={`font-mono text-[11px] font-semibold ${
-                          evt.type === "AD_SKIPPED"
-                            ? "text-[#34d399]"
-                            : evt.type === "ERROR"
-                            ? "text-[#fb7185]"
-                            : evt.type === "PERMISSION_REQUIRED"
-                            ? "text-[#fbbf24]"
-                            : "text-[#38bdf8]"
-                        }`}
-                      >
-                        {evt.type}
-                      </span>
-                      <p className="break-words text-[#f4f6fa]">
-                        {evt.message}
-                      </p>
-                    </div>
-                    <time className="shrink-0 font-mono text-[11px] text-[#8e97ab]">
-                      {new Date(evt.timestamp).toLocaleTimeString("id-ID", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        second: "2-digit",
-                      })}
-                    </time>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </GlassCard>
-        </section>
-
-        {/* Right 35% (4-5 cols): Tabbed Control Panel (Remote | Quick Cast | Pengaturan) */}
-        <section className="lg:col-span-5 xl:col-span-4">
-          <GlassCard variant="solid" className="p-5 sm:p-6">
+          {/* Attached 4-Tab Control Deck (Remote | Pesan & Tidur | Cast | Setelan) */}
+          <section className="p-4 sm:p-5 lg:col-span-5 xl:col-span-4">
             <div
               role="tablist"
               aria-label="Panel kontrol TV"
-              className="mb-6 grid grid-cols-3 gap-1 rounded-xl border border-[#242836] bg-[#0b0c11] p-1"
+              className="mb-5 grid grid-cols-4 gap-1 rounded-xl border border-[#242836] bg-[#0b0c11] p-1"
             >
-              <button
-                ref={(el) => {
-                  tabRefs.current.remote = el;
-                }}
-                type="button"
-                role="tab"
-                id="tab-remote"
-                aria-selected={activeTab === "remote"}
-                aria-controls="panel-remote"
-                tabIndex={activeTab === "remote" ? 0 : -1}
-                onClick={() => setActiveTab("remote")}
-                onKeyDown={(e) => handleTabKeyDown(e, "remote")}
-                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors sm:text-sm ${
-                  activeTab === "remote"
-                    ? "border border-[#636b80] bg-[#191b24] text-[#f4f6fa]"
-                    : "border border-transparent text-[#a8b0c2] hover:text-[#f4f6fa]"
-                }`}
-              >
-                <Gamepad2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Remote</span>
-              </button>
-
-              <button
-                ref={(el) => {
-                  tabRefs.current.cast = el;
-                }}
-                type="button"
-                role="tab"
-                id="tab-cast"
-                aria-selected={activeTab === "cast"}
-                aria-controls="panel-cast"
-                tabIndex={activeTab === "cast" ? 0 : -1}
-                onClick={() => setActiveTab("cast")}
-                onKeyDown={(e) => handleTabKeyDown(e, "cast")}
-                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors sm:text-sm ${
-                  activeTab === "cast"
-                    ? "border border-[#636b80] bg-[#191b24] text-[#f4f6fa]"
-                    : "border border-transparent text-[#a8b0c2] hover:text-[#f4f6fa]"
-                }`}
-              >
-                <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Quick Cast</span>
-              </button>
-
-              <button
-                ref={(el) => {
-                  tabRefs.current.settings = el;
-                }}
-                type="button"
-                role="tab"
-                id="tab-settings"
-                aria-selected={activeTab === "settings"}
-                aria-controls="panel-settings"
-                tabIndex={activeTab === "settings" ? 0 : -1}
-                onClick={() => setActiveTab("settings")}
-                onKeyDown={(e) => handleTabKeyDown(e, "settings")}
-                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors sm:text-sm ${
-                  activeTab === "settings"
-                    ? "border border-[#636b80] bg-[#191b24] text-[#f4f6fa]"
-                    : "border border-transparent text-[#a8b0c2] hover:text-[#f4f6fa]"
-                }`}
-              >
-                <Settings2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Setelan</span>
-              </button>
+              {(
+                [
+                  { id: "remote", label: "Remote", icon: Gamepad2 },
+                  { id: "tools", label: "Pesan", icon: MessageSquare },
+                  { id: "cast", label: "Putar", icon: Play },
+                  { id: "settings", label: "Setelan", icon: Settings2 },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const selected = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    ref={(el) => {
+                      tabRefs.current[tab.id] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    id={`tab-${tab.id}`}
+                    aria-selected={selected}
+                    aria-controls={`panel-${tab.id}`}
+                    tabIndex={selected ? 0 : -1}
+                    onClick={() => setActiveTab(tab.id)}
+                    onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
+                    className={`inline-flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-[11px] font-semibold transition-colors sm:flex-row sm:gap-1.5 sm:text-xs ${
+                      selected
+                        ? "border border-[#636b80] bg-[#191b24] text-[#f4f6fa]"
+                        : "border border-transparent text-[#a8b0c2] hover:text-[#f4f6fa]"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Tab 1: Remote D-Pad & Volume & Text Input */}
+            {/* Tab 1: Navigation D-Pad, Media, Volume, Skip & YouTube Search */}
             <div
               id="panel-remote"
               role="tabpanel"
@@ -913,13 +1017,39 @@ export function RemoteDeviceWorkspace({
                 onSendKey={(action, key) => void handleSendKey(action, key)}
                 onSendText={(text) => void handleSendText(text)}
                 onSearchYouTubeOnTv={(query) => void handleSearchYouTube(query)}
-                onPlayVideoUrl={(url, title) => void handleLaunchUrl(url, title)}
+                onPlayVideoUrl={(url, title) =>
+                  void handleLaunchUrl(url, title)
+                }
                 onManualSkipAd={() => void handleManualSkipAd()}
                 disabled={channelState !== "connected"}
               />
             </div>
 
-            {/* Tab 2: Quick Cast URL, App Launcher & Presets */}
+            {/* Tab 2: New 4.0 Features -> Floating TV Message + Screen Time Sleep */}
+            <div
+              id="panel-tools"
+              role="tabpanel"
+              aria-labelledby="tab-tools"
+              hidden={activeTab !== "tools"}
+              className="space-y-5"
+            >
+              <TvMessagePanel
+                onSendMessage={(opts) => void handleSendTvMessage(opts)}
+                disabled={channelState !== "connected"}
+              />
+              <ScreenTimePanel
+                activeSleepLabel={presence.sleepLabel}
+                activeSleepAtMs={presence.sleepAtMs}
+                onScheduleSleep={(label, ms) =>
+                  void handleScheduleSleep(label, ms)
+                }
+                onCancelSleep={() => void handleCancelSleep()}
+                onSleepNow={() => void handleSleepNow()}
+                disabled={channelState !== "connected"}
+              />
+            </div>
+
+            {/* Tab 3: Quick Cast URL, App Launcher & Favorite Presets */}
             <div
               id="panel-cast"
               role="tabpanel"
@@ -936,15 +1066,15 @@ export function RemoteDeviceWorkspace({
               />
             </div>
 
-            {/* Tab 3: Settings (Rename, Auto-Skip, Resolution, ADB, Unpair) */}
+            {/* Tab 4: Settings */}
             <div
               id="panel-settings"
               role="tabpanel"
               aria-labelledby="tab-settings"
               hidden={activeTab !== "settings"}
-              className="space-y-6"
+              className="space-y-5"
             >
-              <form onSubmit={handleSaveName} className="space-y-3">
+              <form onSubmit={handleSaveName} className="space-y-2.5">
                 <label
                   htmlFor="device-rename-input"
                   className="block text-sm font-medium text-[#f4f6fa]"
@@ -970,9 +1100,9 @@ export function RemoteDeviceWorkspace({
                 </GlassButton>
               </form>
 
-              <div className="space-y-2 border-t border-[#242836] pt-5">
+              <div className="space-y-3 border-t border-[#242836] pt-4">
                 <div className="flex items-center justify-between gap-4">
-                  <div className="space-y-1">
+                  <div className="space-y-0.5">
                     <span
                       id="settings-auto-skip-label"
                       className="block text-sm font-medium text-[#f4f6fa]"
@@ -980,10 +1110,9 @@ export function RemoteDeviceWorkspace({
                       Auto-Skip Iklan YouTube
                     </span>
                     <p className="text-xs text-[#8e97ab]">
-                      Berjalan lokal di TV via AccessibilityService.
+                      Otomatis klik tombol Lewati saat muncul.
                     </p>
                   </div>
-
                   <button
                     type="button"
                     role="switch"
@@ -1006,17 +1135,47 @@ export function RemoteDeviceWorkspace({
                     />
                   </button>
                 </div>
+
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <span
+                      id="settings-auto-mute-label"
+                      className="block text-sm font-medium text-[#f4f6fa]"
+                    >
+                      Auto-Mute Iklan YouTube
+                    </span>
+                    <p className="text-xs text-[#8e97ab]">
+                      Bisukan suara selama iklan lalu kembalikan saat selesai.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={effectiveAutoMuteAds}
+                    aria-labelledby="settings-auto-mute-label"
+                    disabled={channelState !== "connected"}
+                    onClick={() => void handleToggleAutoMuteAds()}
+                    className={`relative inline-flex h-11 w-16 shrink-0 items-center rounded-xl border p-1 transition-colors ${
+                      effectiveAutoMuteAds
+                        ? "border-[#38bdf8] bg-[#38bdf8]/20"
+                        : "border-[#636b80] bg-[#0c0d12]"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-7 w-7 rounded-lg transition-transform ${
+                        effectiveAutoMuteAds
+                          ? "translate-x-6 bg-[#38bdf8]"
+                          : "translate-x-0 bg-[#8e97ab]"
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
 
-              <fieldset className="space-y-2.5 border-t border-[#242836] pt-5">
+              <fieldset className="space-y-2 border-t border-[#242836] pt-4">
                 <legend className="text-sm font-medium text-[#f4f6fa]">
                   Resolusi stream WebRTC
                 </legend>
-                <p className="text-xs text-[#8e97ab]">
-                  480p hemat kuota lintas seluler; 720p lebih tajam untuk teks
-                  menu TV.
-                </p>
-
                 <div className="grid grid-cols-2 gap-2.5 pt-1">
                   {(["480p", "720p"] as const).map((option) => {
                     const active = device.preferred_resolution === option;
@@ -1047,20 +1206,17 @@ export function RemoteDeviceWorkspace({
                 </div>
               </fieldset>
 
-              <div className="space-y-2.5 border-t border-[#242836] pt-5">
+              <div className="space-y-2 border-t border-[#242836] pt-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#f4f6fa]">
                     Pembaruan Aplikasi TV (OTA)
                   </span>
                   <span className="font-mono text-[11px] text-[#8e97ab]">
                     TV: {presence.appVersion ? `v${presence.appVersion}` : "-"} ·
-                    Terbaru: {latestRelease ? `v${latestRelease.latestVersion}` : "-"}
+                    Terbaru:{" "}
+                    {latestRelease ? `v${latestRelease.latestVersion}` : `v${AURACAST_APP_VERSION}`}
                   </span>
                 </div>
-                <p className="text-xs leading-relaxed text-[#8e97ab]">
-                  Mulai v2.1.0, aplikasi TV dan HP memeriksa pembaruan otomatis
-                  dan bisa langsung diupdate dalam 1 klik tanpa mengetik URL.
-                </p>
                 {presence.online && tvSupportsRemoteOta ? (
                   <GlassButton
                     variant="secondary"
@@ -1068,7 +1224,10 @@ export function RemoteDeviceWorkspace({
                     disabled={channelState !== "connected" || sendingUpdate}
                     onClick={() => void handleTriggerTvUpdate()}
                   >
-                    <Download className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                    <Download
+                      className="h-4 w-4 shrink-0 text-[#38bdf8]"
+                      aria-hidden="true"
+                    />
                     <span>
                       {sendingUpdate
                         ? "Mengirim perintah update..."
@@ -1078,7 +1237,7 @@ export function RemoteDeviceWorkspace({
                 ) : null}
               </div>
 
-              <div className="space-y-2.5 border-t border-[#242836] pt-5">
+              <div className="space-y-2 border-t border-[#242836] pt-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#f4f6fa]">
                     Izin Rekam Layar Permanen (ADB)
@@ -1102,12 +1261,12 @@ export function RemoteDeviceWorkspace({
                 <pre className="overflow-x-auto rounded-lg border border-[#242836] bg-[#07070a] p-2.5 font-mono text-[11px] text-[#f4f6fa]">
                   <code>{ADB_COMMAND}</code>
                 </pre>
-                <p className="font-mono text-[11px] break-all text-[#8e97ab]">
+                <p className="break-all font-mono text-[11px] text-[#8e97ab]">
                   ID Perangkat: {device.id}
                 </p>
               </div>
 
-              <div className="border-t border-[#242836] pt-5">
+              <div className="border-t border-[#242836] pt-4">
                 <GlassButton
                   variant="danger"
                   fullWidth
@@ -1118,8 +1277,82 @@ export function RemoteDeviceWorkspace({
                 </GlassButton>
               </div>
             </div>
-          </GlassCard>
-        </section>
+          </section>
+        </div>
+      </div>
+
+      {/* Bottom Row: Compact Version Box + Live TV Event Log */}
+      <div className="space-y-4">
+        <VersionBadgeBox compact tvVersion={presence.appVersion} />
+
+        <GlassCard variant="muted" className="p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242836] pb-3">
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-sm font-semibold text-[#f4f6fa]">
+                Log Respons TV Agent
+              </h2>
+              <button
+                type="button"
+                disabled={channelState !== "connected"}
+                onClick={() => void handleDiagnoseTv()}
+                className="inline-flex min-h-[44px] items-center rounded-lg border border-[#636b80] bg-[#191b24] px-3 text-xs font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3] disabled:opacity-50"
+              >
+                Cek Status TV
+              </button>
+            </div>
+            <span className="font-mono text-xs text-[#8e97ab]">
+              Channel:{" "}
+              {channelState === "connected"
+                ? "Terhubung"
+                : channelState === "connecting"
+                ? "Menyambungkan..."
+                : "Terputus"}
+            </span>
+          </div>
+
+          {events.length === 0 ? (
+            <p className="mt-3 text-xs leading-relaxed text-[#8e97ab]">
+              Belum ada respons dari TV pada sesi ini. Log perintah, Pesan TV,
+              Screen Time, Auto-Mute, dan Auto-Skip akan tampil real-time di
+              sini.
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-2 text-xs">
+              {events.map((evt, index) => (
+                <li
+                  key={`${evt.timestamp}-${evt.cmd_id ?? index}`}
+                  className="flex items-start justify-between gap-3 rounded-lg border border-[#242836] bg-[#111218] px-3 py-2"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <span
+                      className={`font-mono text-[11px] font-semibold ${
+                        evt.type === "AD_SKIPPED" || evt.type === "AD_UNMUTED"
+                          ? "text-[#34d399]"
+                          : evt.type === "ERROR"
+                          ? "text-[#fb7185]"
+                          : evt.type === "PERMISSION_REQUIRED" ||
+                            evt.type === "AD_MUTED" ||
+                            evt.type === "SCREEN_TIME_TRIGGERED"
+                          ? "text-[#fbbf24]"
+                          : "text-[#38bdf8]"
+                      }`}
+                    >
+                      {evt.type}
+                    </span>
+                    <p className="break-words text-[#f4f6fa]">{evt.message}</p>
+                  </div>
+                  <time className="shrink-0 font-mono text-[11px] text-[#8e97ab]">
+                    {new Date(evt.timestamp).toLocaleTimeString("id-ID", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      second: "2-digit",
+                    })}
+                  </time>
+                </li>
+              ))}
+            </ul>
+          )}
+        </GlassCard>
       </div>
 
       {/* Delete confirmation native modal */}

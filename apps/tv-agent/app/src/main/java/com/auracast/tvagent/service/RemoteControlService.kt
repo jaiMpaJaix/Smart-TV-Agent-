@@ -7,6 +7,11 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -59,6 +64,9 @@ data class TvServiceUiState(
     val streaming: Boolean = false,
     val deviceName: String = "Google TV",
     val autoSkipEnabled: Boolean = true,
+    val autoMuteAdsEnabled: Boolean = true,
+    val sleepTimeLabel: String? = null,
+    val sleepTriggerAtMs: Long = 0L,
     val lastEventMessage: String? = null,
     val unpairedRemotely: Boolean = false
 )
@@ -69,8 +77,16 @@ class RemoteControlService : Service() {
 
     private lateinit var prefs: SecurePrefs
     private lateinit var apiClient: AuraCastApiClient
+    private lateinit var screenTimeManager: ScreenTimeManager
     private lateinit var commandDispatcher: CommandDispatcher
     private lateinit var webRTCManager: WebRTCManager
+
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var networkEpoch: Long = 0L
 
     private var supabaseClient: SupabaseClient? = null
     private var realtimeChannel: RealtimeChannel? = null
@@ -86,14 +102,48 @@ class RemoteControlService : Service() {
         prefs = SecurePrefs(applicationContext)
         apiClient = AuraCastApiClient { prefs.webBaseUrl }
         AuraCastAccessibilityService.setAutoSkipEnabled(prefs.autoSkipEnabled)
+        AuraCastAccessibilityService.setAutoMuteAdsEnabled(prefs.autoMuteAdsEnabled)
+
+        acquireLowLatencyWifiLock()
+        registerNetworkChangeWatcher()
+
+        screenTimeManager = ScreenTimeManager(
+            appContext = applicationContext,
+            prefs = prefs,
+            scope = serviceScope,
+            onScheduleChanged = { schedule ->
+                updateUiState {
+                    copy(
+                        sleepTimeLabel = schedule?.label,
+                        sleepTriggerAtMs = schedule?.triggerAtMs ?: 0L
+                    )
+                }
+                updateNotification()
+                serviceScope.launch { publishPresence() }
+            },
+            onSleepTriggered = { message ->
+                serviceScope.launch {
+                    updateUiState { copy(lastEventMessage = message) }
+                    sendEventToWeb(
+                        TvEventMessage(
+                            type = "SCREEN_TIME_TRIGGERED",
+                            message = message
+                        )
+                    )
+                }
+            }
+        )
+        screenTimeManager.restoreSavedSchedule()
 
         commandDispatcher = CommandDispatcher(
             context = applicationContext,
             prefs = prefs,
+            screenTimeManager = screenTimeManager,
             onConfigChanged = {
                 updateUiState {
                     copy(
                         autoSkipEnabled = prefs.autoSkipEnabled,
+                        autoMuteAdsEnabled = prefs.autoMuteAdsEnabled,
                         overlayPermissionGranted = commandDispatcher.canDrawOverlays()
                     )
                 }
@@ -144,6 +194,17 @@ class RemoteControlService : Service() {
             }
         }
 
+        AuraCastAccessibilityService.onAdMuteStateChanged = { muted, message ->
+            serviceScope.launch {
+                val event = TvEventMessage(
+                    type = if (muted) "AD_MUTED" else "AD_UNMUTED",
+                    message = message
+                )
+                updateUiState { copy(lastEventMessage = message) }
+                sendEventToWeb(event)
+            }
+        }
+
         // Immediately sync Presence whenever Accessibility Service connects or disconnects
         accessibilityObserverJob = AuraCastAccessibilityService.isConnected
             .onEach {
@@ -185,6 +246,7 @@ class RemoteControlService : Service() {
                         overlayPermissionGranted = commandDispatcher.canDrawOverlays(),
                         deviceName = prefs.deviceName,
                         autoSkipEnabled = prefs.autoSkipEnabled,
+                        autoMuteAdsEnabled = prefs.autoMuteAdsEnabled,
                         unpairedRemotely = false
                     )
                 }
@@ -206,6 +268,7 @@ class RemoteControlService : Service() {
                         overlayPermissionGranted = commandDispatcher.canDrawOverlays(),
                         deviceName = prefs.deviceName,
                         autoSkipEnabled = prefs.autoSkipEnabled,
+                        autoMuteAdsEnabled = prefs.autoMuteAdsEnabled,
                         unpairedRemotely = false
                     )
                 }
@@ -313,9 +376,16 @@ class RemoteControlService : Service() {
                 updateNotification()
                 publishPresence()
 
+                val activeEpoch = networkEpoch
                 var consecutiveFailures = 0
                 while (serviceScope.isActive && prefs.isPaired()) {
-                    delay(20_000L)
+                    // Check every 3s for instant network-change reconnect, publish presence every 15s
+                    repeat(5) {
+                        delay(3_000L)
+                        if (networkEpoch != activeEpoch) {
+                            throw IllegalStateException("Jaringan TV berubah, menyambungkan ulang Realtime")
+                        }
+                    }
                     val channelStateName = runCatching { channel.status.value.name }.getOrDefault("SUBSCRIBED")
                     if (channelStateName != "SUBSCRIBED") {
                         throw IllegalStateException("Channel Realtime terputus ($channelStateName)")
@@ -480,6 +550,7 @@ class RemoteControlService : Service() {
 
     private suspend fun publishPresence(): Boolean {
         val channel = realtimeChannel ?: return false
+        val activeSleep = screenTimeManager.getActiveSchedule()
         return try {
             channel.track(
                 buildJsonObject {
@@ -487,16 +558,60 @@ class RemoteControlService : Service() {
                     put("online", true)
                     put("screen_ready", webRTCManager.hasScreenPermission())
                     put("auto_skip", prefs.autoSkipEnabled)
+                    put("auto_mute_ads", prefs.autoMuteAdsEnabled)
                     put("accessibility_ready", AuraCastAccessibilityService.instance != null)
                     put("overlay_ready", commandDispatcher.canDrawOverlays())
                     put("android_sdk", Build.VERSION.SDK_INT)
                     put("android_release", Build.VERSION.RELEASE ?: "")
                     put("app_version", BuildConfig.VERSION_NAME)
+                    if (activeSleep != null) {
+                        put("sleep_at_ms", activeSleep.triggerAtMs)
+                        put("sleep_label", activeSleep.label)
+                    }
                 }
             )
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    private fun acquireLowLatencyWifiLock() {
+        try {
+            val wm = applicationContext.getSystemService(WifiManager::class.java) ?: return
+            val lock = wm.createWifiLock(
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                "AuraCast:CrossNetworkLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            wifiLock = lock
+        } catch (_: Exception) {
+            // Optional optimization; ignore on Ethernet-only TVs
+        }
+    }
+
+    private fun registerNetworkChangeWatcher() {
+        try {
+            val cm = applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
+            connectivityManager = cm
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    networkEpoch += 1L
+                }
+
+                override fun onLost(network: Network) {
+                    networkEpoch += 1L
+                }
+            }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, callback)
+            networkCallback = callback
+        } catch (_: Exception) {
+            // Ignore network callback registration failures
         }
     }
 
@@ -593,6 +708,16 @@ class RemoteControlService : Service() {
 
     override fun onDestroy() {
         AuraCastAccessibilityService.onAdSkippedCallback = null
+        AuraCastAccessibilityService.onAdMuteStateChanged = null
+        networkCallback?.let { cb ->
+            runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
+        wifiLock?.let { lock ->
+            if (lock.isHeld) runCatching { lock.release() }
+        }
+        wifiLock = null
+        screenTimeManager.release()
         accessibilityObserverJob?.cancel()
         commandFlowJob?.cancel()
         signalFlowJob?.cancel()

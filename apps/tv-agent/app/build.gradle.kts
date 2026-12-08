@@ -28,8 +28,8 @@ android {
         applicationId = "com.auracast.tvagent"
         minSdk = 29
         targetSdk = 34
-        versionCode = 5
-        versionName = "2.1.0"
+        versionCode = 6
+        versionName = "4.0.0"
 
         buildConfigField(
             "String",

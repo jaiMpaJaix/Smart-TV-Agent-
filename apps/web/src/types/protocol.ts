@@ -1,15 +1,20 @@
 import type { PreferredResolution } from "@/types/database";
 
+export const AURACAST_APP_VERSION = "4.0.0";
+
 export type TvPresencePayload = {
   role: "tv";
   online: boolean;
   screen_ready: boolean;
   auto_skip: boolean;
+  auto_mute_ads?: boolean;
   accessibility_ready?: boolean;
   overlay_ready?: boolean;
   android_sdk?: number;
   android_release?: string;
   app_version?: string;
+  sleep_at_ms?: number;
+  sleep_label?: string;
 };
 
 export type StreamQuality = {
@@ -57,6 +62,11 @@ export type CommandAction =
   | "SEARCH_YOUTUBE"
   | "SKIP_AD"
   | "TEXT_INPUT"
+  | "TAP_SCREEN"
+  | "SHOW_MESSAGE"
+  | "SET_SCREEN_TIME"
+  | "CANCEL_SCREEN_TIME"
+  | "SLEEP_NOW"
   | "DIAGNOSE"
   | "TRIGGER_UPDATE"
   | "CONFIG";
@@ -88,7 +98,15 @@ export type TvCommandMessage = {
     url?: string;
     package_name?: string;
     text?: string;
+    sender_name?: string;
+    duration_seconds?: number;
+    play_sound?: boolean;
+    sleep_time?: string;
+    trigger_at_ms?: number;
+    x_ratio?: number;
+    y_ratio?: number;
     auto_skip_enabled?: boolean;
+    auto_mute_ads_enabled?: boolean;
     preferred_resolution?: PreferredResolution;
   };
 };
@@ -96,6 +114,9 @@ export type TvCommandMessage = {
 export type TvEventType =
   | "CMD_ACK"
   | "AD_SKIPPED"
+  | "AD_MUTED"
+  | "AD_UNMUTED"
+  | "SCREEN_TIME_TRIGGERED"
   | "PERMISSION_REQUIRED"
   | "ERROR";
 

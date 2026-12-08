@@ -32,6 +32,7 @@ class AuraCastAccessibilityService : AccessibilityService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var skipDebounceJob: Job? = null
     private var youtubePollingJob: Job? = null
+    private lateinit var adAudioGuard: AdAudioGuard
 
     @Volatile
     private var currentForegroundPackage: String = ""
@@ -43,6 +44,12 @@ class AuraCastAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         val prefs = SecurePrefs(applicationContext)
         autoSkipEnabled = prefs.autoSkipEnabled
+        autoMuteAdsEnabled = prefs.autoMuteAdsEnabled
+        adAudioGuard = AdAudioGuard(applicationContext) { muted, message ->
+            onAdMuteStateChanged?.invoke(muted, message)
+        }.apply {
+            enabled = autoMuteAdsEnabled
+        }
         instance = this
         _isConnected.value = true
     }
@@ -59,18 +66,23 @@ class AuraCastAccessibilityService : AccessibilityService() {
             syncYouTubeAdPolling(pkg)
         }
 
-        if (!autoSkipEnabled) return
+        if (!autoSkipEnabled && !autoMuteAdsEnabled) return
 
         val activePkg = pkg ?: currentForegroundPackage
-        if (activePkg !in YOUTUBE_PACKAGES) return
-
-        // Direct event check catches YouTube TV (Cobalt) TYPE_ANNOUNCEMENT / TYPE_VIEW_FOCUSED
-        // skip cues even when the HTML5 canvas exposes a sparse accessibility tree.
-        if (trySkipFromEvent(event)) {
+        if (activePkg !in YOUTUBE_PACKAGES) {
+            if (::adAudioGuard.isInitialized) {
+                adAudioGuard.onLeftYouTubeOrDisabled()
+            }
             return
         }
 
-        // Event-driven 400ms debounced scan alongside periodic YouTube polling
+        // Direct event check catches YouTube TV (Cobalt) TYPE_ANNOUNCEMENT / TYPE_VIEW_FOCUSED
+        // ad cues (for Auto-Mute) and skip cues (for Auto-Skip) even when the HTML5 tree is sparse.
+        if (inspectEventForAdOrSkip(event)) {
+            return
+        }
+
+        // Event-driven 350ms debounced scan alongside periodic 600ms YouTube polling
         skipDebounceJob?.cancel()
         skipDebounceJob = serviceScope.launch {
             delay(AUTO_SKIP_DEBOUNCE_MS)
@@ -78,10 +90,7 @@ class AuraCastAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun trySkipFromEvent(event: AccessibilityEvent): Boolean {
-        val now = System.currentTimeMillis()
-        if (now - lastSkipClickMs < SKIP_COOLDOWN_MS) return false
-
+    private fun inspectEventForAdOrSkip(event: AccessibilityEvent): Boolean {
         val candidateTexts = buildList {
             event.text?.forEach { cs ->
                 val raw = cs?.toString().orEmpty()
@@ -89,11 +98,26 @@ class AuraCastAccessibilityService : AccessibilityService() {
             }
             event.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { add(it) }
         }
+        if (candidateTexts.isEmpty()) return false
 
-        val matchedRaw = candidateTexts.firstOrNull { raw ->
-            val norm = normalizeLabel(raw)
-            isSkipAdLabel(norm)
-        } ?: return false
+        val normalizedList = candidateTexts.map { it to normalizeLabel(it) }
+
+        if (autoMuteAdsEnabled && ::adAudioGuard.isInitialized) {
+            val hasAdSignal = normalizedList.any { (_, norm) ->
+                isAdActiveLabel(norm) || isSkipAdLabel(norm)
+            }
+            if (hasAdSignal) {
+                adAudioGuard.onAdSignalDetected()
+            }
+        }
+
+        if (!autoSkipEnabled) return false
+
+        val now = System.currentTimeMillis()
+        if (now - lastSkipClickMs < SKIP_COOLDOWN_MS) return false
+
+        val matchedRaw = normalizedList.firstOrNull { (_, norm) -> isSkipAdLabel(norm) }?.first
+            ?: return false
 
         val sourceClicked = event.source?.let { clickSkipNodeWithFallback(it) } == true
         val triggered = sourceClicked || (
@@ -105,19 +129,31 @@ class AuraCastAccessibilityService : AccessibilityService() {
             lastSkipClickMs = System.currentTimeMillis()
             val msg = "Iklan YouTube dilewati otomatis (${matchedRaw.trim()})"
             onAdSkippedCallback?.invoke(msg)
+            schedulePostSkipUnmute()
             return true
         }
         return false
     }
 
+    private fun schedulePostSkipUnmute() {
+        if (!::adAudioGuard.isInitialized) return
+        serviceScope.launch {
+            delay(900L)
+            adAudioGuard.onNoAdSignal(forceImmediate = true)
+        }
+    }
+
     private fun syncYouTubeAdPolling(pkg: String) {
-        if (pkg in YOUTUBE_PACKAGES && autoSkipEnabled) {
+        if (pkg in YOUTUBE_PACKAGES && (autoSkipEnabled || autoMuteAdsEnabled)) {
             if (youtubePollingJob?.isActive != true) {
                 youtubePollingJob = serviceScope.launch {
-                    while (isActive && autoSkipEnabled) {
+                    while (isActive && (autoSkipEnabled || autoMuteAdsEnabled)) {
                         val activePkg = rootInActiveWindow?.packageName?.toString()
                             ?: currentForegroundPackage
                         if (activePkg !in YOUTUBE_PACKAGES) {
+                            if (::adAudioGuard.isInitialized) {
+                                adAudioGuard.onLeftYouTubeOrDisabled()
+                            }
                             break
                         }
                         scanAndSkipYouTubeAd(manual = false)
@@ -128,17 +164,26 @@ class AuraCastAccessibilityService : AccessibilityService() {
         } else {
             youtubePollingJob?.cancel()
             youtubePollingJob = null
+            if (::adAudioGuard.isInitialized) {
+                adAudioGuard.onLeftYouTubeOrDisabled()
+            }
         }
     }
 
     override fun onInterrupt() {
         skipDebounceJob?.cancel()
         youtubePollingJob?.cancel()
+        if (::adAudioGuard.isInitialized) {
+            adAudioGuard.onLeftYouTubeOrDisabled()
+        }
     }
 
     override fun onDestroy() {
         skipDebounceJob?.cancel()
         youtubePollingJob?.cancel()
+        if (::adAudioGuard.isInitialized) {
+            adAudioGuard.onLeftYouTubeOrDisabled()
+        }
         serviceScope.cancel()
         if (instance === this) {
             instance = null
@@ -202,31 +247,45 @@ class AuraCastAccessibilityService : AccessibilityService() {
 
     private fun scanAndSkipYouTubeAd(manual: Boolean): Pair<Boolean, String> {
         val now = System.currentTimeMillis()
-        if (!manual && now - lastSkipClickMs < SKIP_COOLDOWN_MS) {
-            return false to "Menunggu jeda cooldown Auto-Skip."
-        }
-
         val roots = collectRootNodes()
         if (roots.isEmpty()) {
             return false to "Tidak ada jendela aktif yang terbaca di TV."
         }
 
         var scannedCount = 0
-        for (root in roots) {
-            val match = findSkipAdNode(root, depth = 0) { scannedCount += 1 }
-            if (match != null) {
-                val matchedLabel = (match.text?.toString()
-                    ?: match.contentDescription?.toString()
-                    ?: match.viewIdResourceName
-                    ?: "Skip").trim()
+        var adSignalSeen = false
+        var matchedSkipNode: AccessibilityNodeInfo? = null
 
-                val triggered = clickSkipNodeWithFallback(match)
-                if (triggered) {
-                    lastSkipClickMs = System.currentTimeMillis()
-                    val msg = "Iklan YouTube dilewati otomatis ($matchedLabel)"
-                    onAdSkippedCallback?.invoke(msg)
-                    return true to msg
-                }
+        for (root in roots) {
+            val scan = scanTreeForAdAndSkip(root, depth = 0) { scannedCount += 1 }
+            if (scan.adSignalDetected) adSignalSeen = true
+            if (matchedSkipNode == null && scan.skipNode != null) {
+                matchedSkipNode = scan.skipNode
+            }
+        }
+
+        if (::adAudioGuard.isInitialized) {
+            if (adSignalSeen || matchedSkipNode != null) {
+                adAudioGuard.onAdSignalDetected()
+            } else {
+                adAudioGuard.onNoAdSignal()
+            }
+        }
+
+        val canClickSkip = manual || (autoSkipEnabled && now - lastSkipClickMs >= SKIP_COOLDOWN_MS)
+        if (matchedSkipNode != null && canClickSkip) {
+            val matchedLabel = (matchedSkipNode.text?.toString()
+                ?: matchedSkipNode.contentDescription?.toString()
+                ?: matchedSkipNode.viewIdResourceName
+                ?: "Skip").trim()
+
+            val triggered = clickSkipNodeWithFallback(matchedSkipNode)
+            if (triggered) {
+                lastSkipClickMs = System.currentTimeMillis()
+                val msg = "Iklan YouTube dilewati otomatis ($matchedLabel)"
+                onAdSkippedCallback?.invoke(msg)
+                schedulePostSkipUnmute()
+                return true to msg
             }
         }
 
@@ -241,6 +300,7 @@ class AuraCastAccessibilityService : AccessibilityService() {
                 lastSkipClickMs = System.currentTimeMillis()
                 val msg = "Perintah OK (DPAD Center) dikirim untuk melewati iklan YouTube TV"
                 onAdSkippedCallback?.invoke(msg)
+                schedulePostSkipUnmute()
                 return true to msg
             }
 
@@ -249,6 +309,7 @@ class AuraCastAccessibilityService : AccessibilityService() {
                 lastSkipClickMs = System.currentTimeMillis()
                 val msg = "Elemen aktif YouTube TV diklik untuk melewati iklan"
                 onAdSkippedCallback?.invoke(msg)
+                schedulePostSkipUnmute()
                 return true to msg
             }
 
@@ -257,11 +318,65 @@ class AuraCastAccessibilityService : AccessibilityService() {
                 lastSkipClickMs = System.currentTimeMillis()
                 val msg = "Tap area tombol Lewati dikirim ke YouTube TV"
                 onAdSkippedCallback?.invoke(msg)
+                schedulePostSkipUnmute()
                 return true to msg
             }
         }
 
         return false to "Tombol Lewati/Skip iklan belum ditemukan di layar aktif ($activePkg, $scannedCount elemen dipindai)."
+    }
+
+    private data class AdScanResult(
+        val skipNode: AccessibilityNodeInfo?,
+        val adSignalDetected: Boolean
+    )
+
+    private fun scanTreeForAdAndSkip(
+        node: AccessibilityNodeInfo,
+        depth: Int,
+        onVisit: () -> Unit
+    ): AdScanResult {
+        if (depth > MAX_TREE_DEPTH) return AdScanResult(null, false)
+        onVisit()
+
+        val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+        val text = normalizeLabel(node.text?.toString().orEmpty())
+        val desc = normalizeLabel(node.contentDescription?.toString().orEmpty())
+
+        val hasSkipId = SKIP_RESOURCE_IDS.any { viewId.endsWith(it) || viewId.contains(it) }
+        val isCountdown = isCountdownLabel(text) || isCountdownLabel(desc)
+        var adSignal = isAdActiveLabel(text) || isAdActiveLabel(desc) || isCountdown ||
+            AD_RESOURCE_IDS.any { viewId.contains(it) }
+
+        if (!isCountdown && (hasSkipId || isSkipAdLabel(text) || isSkipAdLabel(desc))) {
+            if (node.isVisibleToUser) {
+                return AdScanResult(skipNode = node, adSignalDetected = true)
+            }
+        }
+
+        var foundSkip: AccessibilityNodeInfo? = null
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val childRes = scanTreeForAdAndSkip(child, depth + 1, onVisit)
+            if (childRes.adSignalDetected) adSignal = true
+            if (foundSkip == null && childRes.skipNode != null) {
+                foundSkip = childRes.skipNode
+                break
+            }
+        }
+
+        return AdScanResult(skipNode = foundSkip, adSignalDetected = adSignal)
+    }
+
+    private fun isAdActiveLabel(normalized: String): Boolean {
+        if (normalized.isBlank() || normalized.length > 64) return false
+        if (EXCLUDED_SKIP_PHRASES.any { normalized.contains(it) }) return false
+        return AD_ACTIVE_PHRASES.any { phrase ->
+            normalized == phrase ||
+                normalized.startsWith("$phrase ") ||
+                normalized.contains(" $phrase ") ||
+                normalized.endsWith(" $phrase")
+        }
     }
 
     private fun clickSkipNodeWithFallback(node: AccessibilityNodeInfo): Boolean {
@@ -297,36 +412,6 @@ class AuraCastAccessibilityService : AccessibilityService() {
         }
 
         return false
-    }
-
-    private fun findSkipAdNode(
-        node: AccessibilityNodeInfo,
-        depth: Int,
-        onVisit: () -> Unit
-    ): AccessibilityNodeInfo? {
-        if (depth > MAX_TREE_DEPTH) return null
-        onVisit()
-
-        val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-        val text = normalizeLabel(node.text?.toString().orEmpty())
-        val desc = normalizeLabel(node.contentDescription?.toString().orEmpty())
-
-        val hasSkipId = SKIP_RESOURCE_IDS.any { viewId.endsWith(it) || viewId.contains(it) }
-        val isCountdown = isCountdownLabel(text) || isCountdownLabel(desc)
-
-        if (!isCountdown && (hasSkipId || isSkipAdLabel(text) || isSkipAdLabel(desc))) {
-            if (node.isVisibleToUser) {
-                return node
-            }
-        }
-
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findSkipAdNode(child, depth + 1, onVisit)
-            if (found != null) return found
-        }
-
-        return null
     }
 
     private fun normalizeLabel(raw: String): String {
@@ -382,6 +467,27 @@ class AuraCastAccessibilityService : AccessibilityService() {
         }
     }
 
+    suspend fun performLockScreen(): Boolean = withContext(Dispatchers.Main) {
+        try {
+            performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun tapNormalizedCoordinates(xRatio: Float, yRatio: Float): Pair<Boolean, String> =
+        withContext(Dispatchers.Main) {
+            val dm = resources.displayMetrics
+            val safeX = (xRatio.coerceIn(0.02f, 0.98f) * dm.widthPixels)
+            val safeY = (yRatio.coerceIn(0.02f, 0.98f) * dm.heightPixels)
+            val ok = dispatchTapGesture(safeX, safeY)
+            if (ok) {
+                true to "Tap layar TV di (${(xRatio * 100).toInt()}%, ${(yRatio * 100).toInt()}%)"
+            } else {
+                false to "Gestur tap layar TV gagal dijalankan. Pastikan izin Aksesibilitas AuraCast aktif."
+            }
+        }
+
     suspend fun performDpadKey(key: String): Pair<Boolean, String> =
         withContext(Dispatchers.Main) {
             // Tier 1: Native OS-level DPAD global actions (Android 13 / API 33+).
@@ -425,6 +531,12 @@ class AuraCastAccessibilityService : AccessibilityService() {
                     target.getBoundsInScreen(rect)
                     if (!rect.isEmpty && dispatchTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat())) {
                         return@withContext true to "Tombol OK dieksekusi (tap fokus)"
+                    }
+                } else {
+                    // Android 10-12 canvas fallback (e.g., YouTube TV Cobalt when no native view is focused)
+                    val dm = resources.displayMetrics
+                    if (dispatchTapGesture(dm.widthPixels * 0.5f, dm.heightPixels * 0.5f)) {
+                        return@withContext true to "Tombol OK dieksekusi (tap tengah layar)"
                     }
                 }
                 return@withContext false to "Elemen fokus pada layar ini tidak merespons klik aksesibilitas."
@@ -724,8 +836,8 @@ class AuraCastAccessibilityService : AccessibilityService() {
     private data class Quad(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
 
     companion object {
-        private const val AUTO_SKIP_DEBOUNCE_MS = 400L
-        private const val YOUTUBE_POLL_INTERVAL_MS = 800L
+        private const val AUTO_SKIP_DEBOUNCE_MS = 350L
+        private const val YOUTUBE_POLL_INTERVAL_MS = 600L
         private const val SKIP_COOLDOWN_MS = 2000L
         private const val MAX_TREE_DEPTH = 28
 
@@ -736,6 +848,32 @@ class AuraCastAccessibilityService : AccessibilityService() {
             "com.teamsmart.videomanager.tv",
             "com.liskovsoft.smarttubetv",
             "com.liskovsoft.smarttubetv.beta"
+        )
+
+        private val AD_ACTIVE_PHRASES = setOf(
+            "iklan",
+            "bersponsor",
+            "sponsored",
+            "kunjungi pengiklan",
+            "visit advertiser",
+            "pelajari lebih lanjut",
+            "about this ad",
+            "tentang iklan ini",
+            "video akan diputar setelah iklan",
+            "video will play after ad",
+            "iklan 1 dari",
+            "iklan 2 dari",
+            "ad 1 of",
+            "ad 2 of"
+        )
+
+        private val AD_RESOURCE_IDS = setOf(
+            "ad_badge",
+            "ad_progress",
+            "ad_overlay",
+            "ad_countdown",
+            "ad_info_button",
+            "skip_ad"
         )
 
         private val SKIP_MATCH_PHRASES = setOf(
@@ -786,7 +924,14 @@ class AuraCastAccessibilityService : AccessibilityService() {
             private set
 
         @Volatile
+        var autoMuteAdsEnabled: Boolean = true
+            private set
+
+        @Volatile
         var onAdSkippedCallback: ((String) -> Unit)? = null
+
+        @Volatile
+        var onAdMuteStateChanged: ((Boolean, String) -> Unit)? = null
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -795,6 +940,22 @@ class AuraCastAccessibilityService : AccessibilityService() {
             autoSkipEnabled = enabled
             val active = instance ?: return
             active.serviceScope.launch {
+                val pkg = active.rootInActiveWindow?.packageName?.toString()
+                    ?: active.currentForegroundPackage
+                active.syncYouTubeAdPolling(pkg)
+            }
+        }
+
+        fun setAutoMuteAdsEnabled(enabled: Boolean) {
+            autoMuteAdsEnabled = enabled
+            val active = instance ?: return
+            active.serviceScope.launch {
+                if (active::adAudioGuard.isInitialized) {
+                    active.adAudioGuard.enabled = enabled
+                    if (!enabled) {
+                        active.adAudioGuard.onLeftYouTubeOrDisabled()
+                    }
+                }
                 val pkg = active.rootInActiveWindow?.packageName?.toString()
                     ?: active.currentForegroundPackage
                 active.syncYouTubeAdPolling(pkg)

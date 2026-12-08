@@ -1,17 +1,30 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { BookOpen, ShieldCheck, Smartphone, Tv } from "lucide-react";
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  MessageSquare,
+  Smartphone,
+  VolumeX,
+  Wifi,
+} from "lucide-react";
 import { LoginForm } from "@/components/auth/LoginForm";
+import { VersionBadgeBox } from "@/components/version/VersionBadgeBox";
 import { getSupabaseAuthSettings } from "@/lib/supabase/auth-settings";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { AURACAST_APP_VERSION } from "@/types/protocol";
 
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Masuk",
   description:
-    "Masuk ke akun AuraCast untuk menghubungkan dan mengontrol Google TV dari jarak jauh.",
+    "Masuk ke AuraCast 4.0 untuk mengontrol Google TV dari HP lintas jaringan, kirim pesan ke layar TV, atur Screen Time, dan Auto-Mute iklan.",
 };
 
 interface LoginPageProps {
@@ -33,7 +46,7 @@ function formatAuthError(raw: string | undefined): string | null {
   if (ERROR_LABELS[raw]) return ERROR_LABELS[raw];
   const lower = raw.toLowerCase();
   if (lower.includes("provider is not enabled")) {
-    return "Login Google belum diaktifkan pada proyek Supabase. Masuk menggunakan email aktif Anda.";
+    return "Login Google belum diaktifkan pada proyek Supabase. Masuk menggunakan email aktif atau tab Tanpa Sandi.";
   }
   if (lower.includes("expired")) {
     return "Tautan verifikasi sudah kedaluwarsa. Kirim ulang tautan verifikasi baru.";
@@ -60,114 +73,193 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   const initialError = formatAuthError(params.error);
 
   return (
-    <div className="min-h-dvh bg-[#07070a] text-[#f4f6fa]">
-      <header className="border-b border-[#242836]">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
-          <span className="text-lg font-bold tracking-tight text-[#f4f6fa]">
-            AuraCast
-          </span>
-          <Link
-            href="/guide"
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#a8b0c2] hover:bg-[#191b24] hover:text-[#f4f6fa] sm:text-sm"
-          >
-            <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Panduan Lengkap</span>
-          </Link>
+    <div className="flex min-h-dvh flex-col bg-[#07070a] text-[#f4f6fa]">
+      <header className="sticky top-0 z-30 border-b border-[#242836] bg-[#0b0c11]/90 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex items-center gap-2.5">
+            <span className="text-lg font-bold tracking-tight text-[#f4f6fa]">
+              AuraCast
+            </span>
+            <span className="rounded-md border border-[#242836] bg-[#111218] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#38bdf8]">
+              v{AURACAST_APP_VERSION}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Link
+              href="/guide"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#242836] bg-[#111218] px-3 text-xs font-medium text-[#f4f6fa] transition-colors hover:border-[#636b80] hover:bg-[#191b24] sm:text-sm"
+            >
+              <BookOpen className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+              <span>Panduan</span>
+            </Link>
+          </div>
         </div>
       </header>
 
       <main
         id="main-content"
         tabIndex={-1}
-        className="mx-auto grid max-w-6xl grid-cols-1 gap-10 px-4 py-8 sm:px-6 md:py-14 lg:grid-cols-12 lg:items-start lg:gap-14"
+        className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-8 px-4 py-8 sm:px-6 md:py-12 lg:grid-cols-12 lg:items-start lg:gap-12"
       >
-        <section className="order-1 lg:order-2 lg:col-span-5">
+        {/* Right on desktop, top on mobile: Modern Auth Card + Compact Version Box */}
+        <section className="order-1 space-y-4 lg:order-2 lg:col-span-5">
           <LoginForm
             supabaseConfigured={authSettings.configured}
             googleAuthEnabled={authSettings.googleEnabled}
             initialError={initialError}
           />
+          <VersionBadgeBox compact />
         </section>
 
-        <section className="order-2 space-y-8 lg:order-1 lg:col-span-7 lg:pt-4">
-          <div className="space-y-4">
-            <h1 className="text-[clamp(1.75rem,3.4vw,2.625rem)] font-bold leading-[1.15] tracking-tight text-[#f4f6fa]">
-              Kontrol Google TV rumah dari browser, lintas jaringan.
+        {/* Left on desktop: Product-First Editorial Preview of AuraCast 4.0 */}
+        <section className="order-2 space-y-6 lg:order-1 lg:col-span-7">
+          <div className="space-y-3.5">
+            <div className="inline-flex items-center gap-2 rounded-full border border-[#242836] bg-[#111218] px-3 py-1 text-xs font-medium text-[#a8b0c2]">
+              <Wifi className="h-3.5 w-3.5 text-[#34d399]" aria-hidden="true" />
+              <span>Remote Google TV Lintas Jaringan · Update 4.0</span>
+            </div>
+
+            <h1 className="text-[clamp(1.75rem,3.6vw,2.75rem)] font-bold leading-[1.12] tracking-tight text-[#f4f6fa]">
+              Kendalikan Google TV rumah dari mana saja, langsung dari HP.
             </h1>
-            <p className="max-w-xl text-base leading-relaxed text-[#a8b0c2]">
-              Hubungkan Google TV di rumah dengan akun AuraCast menggunakan kode
-              pairing 6 digit. Buka tontonan, atur volume, dan bantu anggota
-              keluarga memilih saluran tanpa harus berada di Wi-Fi yang sama.
+
+            <p className="max-w-xl text-sm leading-relaxed text-[#a8b0c2] sm:text-base">
+              Kirim pesan langsung ke layar TV, atur jadwal tidur otomatis
+              (Screen Time), bisukan &amp; lewati iklan YouTube, serta lihat
+              layar TV sambil menavigasi tombol remote dalam satu tampilan
+              menyatu.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 border-t border-[#242836] pt-8 sm:grid-cols-2">
-            <div className="space-y-2 rounded-xl border border-[#242836] bg-[#111218] p-5">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#f4f6fa]">
-                <Tv className="h-4 w-4 text-[#38bdf8]" aria-hidden="true" />
-                <span>Pairing 6 digit &amp; QR Code</span>
+          {/* Real Structural Product Preview: Unified TV Screen + Docked Remote */}
+          <div
+            aria-label="Pratinjau antarmuka AuraCast 4.0"
+            className="overflow-hidden rounded-2xl border border-[#2c3244] bg-[#111218]"
+          >
+            {/* Simulated TV Screen Stage */}
+            <div className="relative border-b border-[#242836] bg-[#07070a] p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#8e97ab]">
+                <span className="inline-flex items-center gap-1.5 text-[#34d399]">
+                  <span
+                    className="h-2 w-2 rounded-full bg-[#34d399]"
+                    aria-hidden="true"
+                  />
+                  TV Ruang Tamu · Live
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded border border-[#1d6f56] bg-[#0c211b] px-2 py-0.5 text-[#6ee7b7]">
+                    Auto-Mute Iklan
+                  </span>
+                  <span className="rounded border border-[#8a6116] bg-[#241b0b] px-2 py-0.5 text-[#fcd34d]">
+                    Tidur 21:00
+                  </span>
+                </div>
               </div>
-              <p className="text-sm leading-relaxed text-[#a8b0c2]">
-                Satu akun dapat mengelola beberapa TV sekaligus, misalnya TV
-                Ruang Tamu dan TV Kamar, dengan kode sesi berlaku 5 menit.
-              </p>
+
+              {/* Floating TV Notification Preview */}
+              <div className="mt-4 ml-auto max-w-sm rounded-xl border border-[#38bdf8] bg-[#111218] p-3.5">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#38bdf8]">
+                  PESAN · DARI RUANG MAKAN
+                </p>
+                <p className="mt-1 text-sm font-semibold text-[#f4f6fa]">
+                  Makan malam sudah siap, TV otomatis tidur pukul 21:00 ya.
+                </p>
+              </div>
             </div>
 
-            <div className="space-y-2 rounded-xl border border-[#242836] bg-[#111218] p-5">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#f4f6fa]">
-                <ShieldCheck
-                  className="h-4 w-4 text-[#34d399]"
-                  aria-hidden="true"
-                />
-                <span>Verifikasi email aktif &amp; RLS</span>
+            {/* Attached Compact Remote Bar Preview */}
+            <div className="flex flex-wrap items-center justify-between gap-4 bg-[#0c0d12] px-4 py-3.5 sm:px-5">
+              <div className="flex items-center gap-2" aria-hidden="true">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#3a4052] bg-[#191b24] text-[#a8b0c2]">
+                  <ChevronLeft className="h-4 w-4" />
+                </span>
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#3a4052] bg-[#191b24] text-[#a8b0c2]">
+                  <ChevronUp className="h-4 w-4" />
+                </span>
+                <span className="flex h-8 w-10 items-center justify-center rounded-lg border border-[#38bdf8] bg-[#38bdf8] text-[11px] font-bold text-[#04131c]">
+                  OK
+                </span>
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#3a4052] bg-[#191b24] text-[#a8b0c2]">
+                  <ChevronDown className="h-4 w-4" />
+                </span>
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#3a4052] bg-[#191b24] text-[#a8b0c2]">
+                  <ChevronRight className="h-4 w-4" />
+                </span>
               </div>
-              <p className="text-sm leading-relaxed text-[#a8b0c2]">
-                Pendaftaran memvalidasi domain email aktif (MX) dan mewajibkan
-                konfirmasi kotak masuk agar database bebas akun fiktif dan bot.
+              <p className="text-xs text-[#a8b0c2]">
+                Layar langsung menempel dengan navigasi &amp; tap layar TV
               </p>
             </div>
           </div>
 
-          <div className="space-y-4 rounded-xl border border-[#242836] bg-[#0c0d12] p-5">
-            <p className="text-xs font-medium text-[#8e97ab]">
-              Contoh format kode pairing di layar TV
-            </p>
-            <div className="flex flex-wrap items-center gap-4">
-              <span
-                className="inline-block rounded-lg border border-[#3a4052] bg-[#111218] px-4 py-2 font-mono text-2xl font-semibold tracking-[0.2em] text-[#f4f6fa]"
-                aria-label="Contoh kode pairing A7K-92M"
-              >
-                A7K-92M
-              </span>
-              <p className="text-sm text-[#a8b0c2]">
-                Masukkan 6 karakter yang tampil di TV setelah Anda masuk ke
-                dashboard.
+          {/* 3 Concrete New 4.0 Features */}
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+            <div className="space-y-1.5 rounded-xl border border-[#242836] bg-[#111218] p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#f4f6fa]">
+                <MessageSquare
+                  className="h-4 w-4 shrink-0 text-[#38bdf8]"
+                  aria-hidden="true"
+                />
+                <span>Pesan ke Layar TV</span>
+              </div>
+              <p className="text-xs leading-relaxed text-[#a8b0c2]">
+                Tampilkan notifikasi mengambang dari HP langsung di atas YouTube
+                atau tontonan TV.
               </p>
             </div>
 
-            <div className="flex flex-wrap gap-3 border-t border-[#242836] pt-4">
-              <Link
-                href="/guide"
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#636b80] bg-[#191b24] px-4 py-2.5 text-sm font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533]"
-              >
-                <BookOpen
-                  className="h-4 w-4 shrink-0 text-[#38bdf8]"
+            <div className="space-y-1.5 rounded-xl border border-[#242836] bg-[#111218] p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#f4f6fa]">
+                <Clock
+                  className="h-4 w-4 shrink-0 text-[#fbbf24]"
                   aria-hidden="true"
                 />
-                <span>Panduan Pasang &amp; Sambungkan TV</span>
-              </Link>
-
-              <Link
-                href="/guide#pasang-hp"
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#636b80] bg-[#191b24] px-4 py-2.5 text-sm font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533]"
-              >
-                <Smartphone
-                  className="h-4 w-4 shrink-0 text-[#38bdf8]"
-                  aria-hidden="true"
-                />
-                <span>Unduh Aplikasi HP</span>
-              </Link>
+                <span>Screen Time TV</span>
+              </div>
+              <p className="text-xs leading-relaxed text-[#a8b0c2]">
+                Jadwalkan jam tidur TV (misal 21:00) dari HP dengan pengingat 2
+                menit sebelum mati.
+              </p>
             </div>
+
+            <div className="space-y-1.5 rounded-xl border border-[#242836] bg-[#111218] p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#f4f6fa]">
+                <VolumeX
+                  className="h-4 w-4 shrink-0 text-[#34d399]"
+                  aria-hidden="true"
+                />
+                <span>Auto-Mute Iklan</span>
+              </div>
+              <p className="text-xs leading-relaxed text-[#a8b0c2]">
+                Otomatis membisukan suara selama iklan YouTube berjalan dan
+                mengembalikannya saat video lanjut.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-3 pt-1">
+            <Link
+              href="/guide"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#636b80] bg-[#191b24] px-4 py-2.5 text-sm font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533]"
+            >
+              <BookOpen
+                className="h-4 w-4 shrink-0 text-[#38bdf8]"
+                aria-hidden="true"
+              />
+              <span>Panduan Pasang di Google TV</span>
+            </Link>
+
+            <Link
+              href="/guide#pasang-hp"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#636b80] bg-[#191b24] px-4 py-2.5 text-sm font-medium text-[#f4f6fa] transition-colors hover:border-[#838ca3] hover:bg-[#222533]"
+            >
+              <Smartphone
+                className="h-4 w-4 shrink-0 text-[#38bdf8]"
+                aria-hidden="true"
+              />
+              <span>Unduh Aplikasi HP &amp; TV</span>
+            </Link>
           </div>
         </section>
       </main>

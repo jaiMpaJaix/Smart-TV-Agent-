@@ -2,11 +2,10 @@
  * Central Maintenance Mode switch for AuraCast Web, Mobile Remote WebView,
  * download links (/tv, /hp), and backend APIs.
  *
- * Default is ON while major overhaul is in progress.
- * Set AURACAST_MAINTENANCE_MODE=false in Vercel env (or flip DEFAULT_MAINTENANCE_ON)
- * to reopen the application immediately.
+ * Set AURACAST_MAINTENANCE_MODE=true in Vercel env (or flip DEFAULT_MAINTENANCE_ON)
+ * whenever temporary maintenance closure is needed.
  */
-const DEFAULT_MAINTENANCE_ON = true;
+const DEFAULT_MAINTENANCE_ON = false;
 
 export const MAINTENANCE_MESSAGE =
   "AuraCast sedang dalam pemeliharaan (Maintenance) untuk pembaruan besar dari versi Beta. Layanan akan segera dibuka kembali.";

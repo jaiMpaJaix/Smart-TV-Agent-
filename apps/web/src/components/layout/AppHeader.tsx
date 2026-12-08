@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { BookOpen, LogOut, Tv } from "lucide-react";
 import { GlassButton } from "@/components/glass/GlassButton";
+import { AURACAST_APP_VERSION } from "@/types/protocol";
 
 interface AppHeaderProps {
   userEmail: string | null;
@@ -35,9 +36,12 @@ export function AppHeader({
         <div className="flex min-w-0 items-center gap-4 sm:gap-6">
           <Link
             href="/dashboard"
-            className="inline-flex min-h-[44px] items-center rounded-lg px-1 text-lg font-bold tracking-tight text-[#f4f6fa] hover:text-[#38bdf8]"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg px-1 text-lg font-bold tracking-tight text-[#f4f6fa] hover:text-[#38bdf8]"
           >
-            AuraCast
+            <span>AuraCast</span>
+            <span className="hidden rounded border border-[#242836] bg-[#111218] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#38bdf8] sm:inline-block">
+              v{AURACAST_APP_VERSION}
+            </span>
           </Link>
 
           <nav aria-label="Navigasi utama" className="flex items-center gap-1">
