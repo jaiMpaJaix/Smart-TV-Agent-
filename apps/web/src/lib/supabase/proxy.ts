@@ -1,6 +1,10 @@
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import type { Database } from "@/types/database";
+import {
+  isMaintenanceModeEnabled,
+  MAINTENANCE_MESSAGE,
+} from "@/lib/maintenance";
 import { getPublicSupabaseEnv } from "@/lib/supabase/env";
 
 type CookieToSet = {
@@ -11,6 +15,11 @@ type CookieToSet = {
 
 const PROTECTED_PREFIXES = ["/dashboard", "/remote"];
 const PUBLIC_BYPASS_PATHS = new Set(["/tv", "/hp", "/api/app/version"]);
+const MAINTENANCE_STATIC_ALLOW = new Set([
+  "/manifest.json",
+  "/sw.js",
+  "/api/app/version",
+]);
 
 function isProtectedPath(pathname: string): boolean {
   return PROTECTED_PREFIXES.some(
@@ -22,6 +31,54 @@ export async function updateSupabaseSession(
   request: NextRequest
 ): Promise<NextResponse> {
   const { pathname } = request.nextUrl;
+
+  if (isMaintenanceModeEnabled()) {
+    if (
+      MAINTENANCE_STATIC_ALLOW.has(pathname) ||
+      pathname.startsWith("/icons/")
+    ) {
+      return NextResponse.next({ request });
+    }
+
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json(
+        {
+          maintenance: true,
+          error: MAINTENANCE_MESSAGE,
+          message: MAINTENANCE_MESSAGE,
+        },
+        {
+          status: 503,
+          headers: {
+            "Retry-After": "3600",
+            "Cache-Control": "no-store",
+          },
+        }
+      );
+    }
+
+    if (pathname === "/maintenance") {
+      const res = NextResponse.next({ request });
+      res.headers.set("Cache-Control", "no-store");
+      return res;
+    }
+
+    const maintenanceUrl = request.nextUrl.clone();
+    maintenanceUrl.pathname = "/maintenance";
+    maintenanceUrl.search = "";
+    const redirectRes = NextResponse.redirect(maintenanceUrl, 307);
+    redirectRes.headers.set("Cache-Control", "no-store");
+    return redirectRes;
+  }
+
+  // If Maintenance Mode is OFF and a user refreshes /maintenance, send them back to /
+  if (pathname === "/maintenance") {
+    const homeUrl = request.nextUrl.clone();
+    homeUrl.pathname = "/";
+    homeUrl.search = "";
+    return NextResponse.redirect(homeUrl, 307);
+  }
+
   if (PUBLIC_BYPASS_PATHS.has(pathname)) {
     return NextResponse.next({ request });
   }

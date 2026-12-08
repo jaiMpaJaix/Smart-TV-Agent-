@@ -1,4 +1,8 @@
 import { NextResponse } from "next/server";
+import {
+  isMaintenanceModeEnabled,
+  MAINTENANCE_MESSAGE,
+} from "@/lib/maintenance";
 
 export const dynamic = "force-dynamic";
 
@@ -6,6 +10,7 @@ const GITHUB_REPO = "jaiMpaJaix/Smart-TV-Agent-";
 const FALLBACK_VERSION = "2.1.0";
 
 export interface AppVersionManifest {
+  maintenance: boolean;
   latestVersion: string;
   tag: string;
   publishedAt: string | null;
@@ -96,13 +101,17 @@ async function fetchOptionalReleaseMeta(tag: string): Promise<{
 }
 
 export async function GET() {
+  const maintenance = isMaintenanceModeEnabled();
   const resolvedTag = await resolveLatestTagFromRedirect();
   const tag = resolvedTag ?? `v${FALLBACK_VERSION}`;
   const latestVersion = tag.replace(/^v/i, "");
-  const meta = await fetchOptionalReleaseMeta(tag);
+  const meta = maintenance
+    ? { publishedAt: null, notes: MAINTENANCE_MESSAGE }
+    : await fetchOptionalReleaseMeta(tag);
   const urls = buildApkUrls(tag);
 
   const payload: AppVersionManifest = {
+    maintenance,
     latestVersion,
     tag,
     publishedAt: meta.publishedAt,
@@ -116,7 +125,9 @@ export async function GET() {
   return NextResponse.json(payload, {
     status: 200,
     headers: {
-      "Cache-Control": "public, s-maxage=120, stale-while-revalidate=300",
+      "Cache-Control": maintenance
+        ? "no-store"
+        : "public, s-maxage=120, stale-while-revalidate=300",
     },
   });
 }
