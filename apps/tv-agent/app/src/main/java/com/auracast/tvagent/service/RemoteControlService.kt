@@ -112,6 +112,7 @@ class RemoteControlService : Service() {
         registerNetworkChangeWatcher()
 
         atvRemoteClient = AtvRemoteV2Client(
+            context = applicationContext,
             scope = serviceScope,
             isPairedProvider = { prefs.tvRemotePaired },
             onPairedStateChanged = { paired, connected ->

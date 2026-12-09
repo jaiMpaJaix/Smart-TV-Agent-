@@ -1,7 +1,9 @@
 package com.auracast.tvagent.remote
 
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -11,32 +13,37 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
-import java.security.Principal
-import java.security.PrivateKey
 import java.security.SecureRandom
+import java.security.Signature
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
-import java.util.Date
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
-import javax.net.ssl.X509ExtendedKeyManager
 import javax.net.ssl.X509TrustManager
-import javax.security.auth.x500.X500Principal
 
 data class AtvPairingResult(
     val ok: Boolean,
@@ -45,22 +52,25 @@ data class AtvPairingResult(
 
 /**
  * Official Android TV Remote Protocol v2 client running locally inside the TV Agent.
- * Connects over mutual TLS to the TV's built-in Android TV Remote Service
- * (port 6467 for user-consented 6-hex PIN pairing, port 6466 for hardware KeyEvent injection).
- *
- * Once paired once, injects real Linux/Android KeyEvents (KEYCODE_DPAD_*, KEYCODE_BACK,
- * KEYCODE_HOME, KEYCODE_SLEEP, media keys) that work inside YouTube TV Cobalt, profile pickers,
- * Netflix, Vidio, Disney+, and games across Android TV 10, 11, 12, 13, and 14.
+ * Uses a self-contained software RSA-2048 X.509v3 PKCS#12 keystore in app private storage
+ * (completely avoiding AndroidKeyStore Keymaster HAL bugs on Android 10-12 TV chipsets).
  */
 class AtvRemoteV2Client(
+    private val context: Context,
     private val scope: CoroutineScope,
     private val isPairedProvider: () -> Boolean,
     private val onPairedStateChanged: (paired: Boolean, connected: Boolean) -> Unit
 ) {
 
+    private data class SocketAttemptOutcome(
+        val socket: SSLSocket?,
+        val diagnostics: String
+    )
+
     private val connectMutex = Mutex()
     private val writeMutex = Mutex()
     private val pairingMutex = Mutex()
+    private val certLock = Any()
 
     @Volatile
     private var remoteSocket: SSLSocket? = null
@@ -79,6 +89,9 @@ class AtvRemoteV2Client(
 
     @Volatile
     private var pairingServerCert: X509Certificate? = null
+
+    @Volatile
+    private var lastWorkingHost: String? = null
 
     private var maintainJob: Job? = null
     private var readerJob: Job? = null
@@ -118,11 +131,22 @@ class AtvRemoteV2Client(
                 closePairingSocket()
                 try {
                     val sslContext = buildMutualTlsContext()
-                    val socket = openTlsSocket(sslContext, PAIRING_PORT, readTimeoutMs = 15_000)
-                        ?: return@withContext AtvPairingResult(
+                    val outcome = openTlsSocket(sslContext, PAIRING_PORT, readTimeoutMs = 15_000)
+                    val socket = outcome.socket
+                    if (socket == null) {
+                        val svcInfo = inspectRemoteServicePackage()
+                        val hint = if (outcome.diagnostics.contains("ECONNREFUSED", ignoreCase = true) ||
+                            outcome.diagnostics.contains("refused", ignoreCase = true)
+                        ) {
+                            "Pastikan aplikasi sistem 'Android TV Remote Service' di Google Play Store TV sudah versi terbaru (v5+) lalu restart TV."
+                        } else {
+                            "Pastikan Wi-Fi TV aktif dan layanan Android TV Remote tidak dinonaktifkan di Setelan TV."
+                        }
+                        return@withContext AtvPairingResult(
                             ok = false,
-                            message = "Layanan Android TV Remote Service (port 6467) tidak merespons di TV ini. Pastikan fitur Remote Android TV aktif di Setelan TV."
+                            message = "Gagal tersambung ke layanan Remote TV (port 6467). $hint [$svcInfo | ${outcome.diagnostics}]"
                         )
+                    }
 
                     val input = socket.inputStream
                     val output = socket.outputStream
@@ -181,7 +205,7 @@ class AtvRemoteV2Client(
                         )
                     }
 
-                    // Keep socket open up to 2 minutes waiting for user to type the 6-char PIN
+                    // Keep socket open up to 2 minutes waiting for user to enter the 6-char PIN
                     socket.soTimeout = 120_000
                     pairingSocket = socket
                     pairingServerCert = serverCert
@@ -194,7 +218,7 @@ class AtvRemoteV2Client(
                     closePairingSocket()
                     AtvPairingResult(
                         ok = false,
-                        message = "Gagal memulai pairing Remote TV: ${e.message ?: e.javaClass.simpleName}"
+                        message = "Gagal memulai pairing Remote TV: ${e.javaClass.simpleName}: ${e.message ?: "tidak diketahui"}"
                     )
                 }
             }
@@ -224,7 +248,7 @@ class AtvRemoteV2Client(
             }
 
             try {
-                val clientCert = getOrCreateClientCertificate()
+                val clientCert = loadOrCreateSoftwareKeyStore().getCertificate(KEY_ALIAS) as X509Certificate
                 val clientPub = clientCert.publicKey as RSAPublicKey
                 val serverPub = serverCert.publicKey as RSAPublicKey
 
@@ -277,7 +301,7 @@ class AtvRemoteV2Client(
                 closePairingSocket()
                 AtvPairingResult(
                     ok = false,
-                    message = "Gagal menyelesaikan pairing TV: ${e.message ?: e.javaClass.simpleName}"
+                    message = "Gagal menyelesaikan pairing TV: ${e.javaClass.simpleName}: ${e.message ?: "tidak diketahui"}"
                 )
             }
         }
@@ -300,7 +324,6 @@ class AtvRemoteV2Client(
             val sent = writeRemoteMessage(payload)
             if (sent) return@withContext true
 
-            // One quick transparent reconnect + retry if socket closed cleanly on idle
             if (connectRemoteSession()) {
                 return@withContext writeRemoteMessage(payload)
             }
@@ -315,14 +338,13 @@ class AtvRemoteV2Client(
 
             try {
                 val sslContext = buildMutualTlsContext()
-                val socket = openTlsSocket(sslContext, REMOTE_PORT, readTimeoutMs = 10_000)
-                    ?: return@withLock false
+                val outcome = openTlsSocket(sslContext, REMOTE_PORT, readTimeoutMs = 10_000)
+                val socket = outcome.socket ?: return@withLock false
 
                 val input = socket.inputStream
                 val output = socket.outputStream
                 activeFeatures = DEFAULT_FEATURES
 
-                // Handshake loop until server sends RemoteStart (field 40)
                 var handshakeDone = false
                 val deadline = System.currentTimeMillis() + 8_000L
                 while (System.currentTimeMillis() < deadline && !handshakeDone) {
@@ -330,23 +352,18 @@ class AtvRemoteV2Client(
                     val fields = parseTopLevelFields(raw)
 
                     if (fields.containsKey(1)) {
-                        // RemoteConfigure: intersect supported features & reply
                         val serverFeatures = parseFirstVarint(fields[1]!!, 1)?.toInt() ?: DEFAULT_FEATURES
                         activeFeatures = DEFAULT_FEATURES and serverFeatures
                         if (activeFeatures == 0) activeFeatures = DEFAULT_FEATURES
                         writeFramed(output, buildRemoteConfigureMessage(activeFeatures))
                     } else if (fields.containsKey(2)) {
-                        // RemoteSetActive: reply with active features
                         writeFramed(output, buildRemoteSetActiveMessage(activeFeatures))
                     } else if (fields.containsKey(8)) {
-                        // RemotePingRequest: reply immediately
                         val pingVal = parseFirstVarint(fields[8]!!, 1) ?: 0L
                         writeFramed(output, buildRemotePingResponseMessage(pingVal))
                     } else if (fields.containsKey(40)) {
-                        // RemoteStart: remote session is live!
                         handshakeDone = true
                     } else if (fields.containsKey(3)) {
-                        // RemoteError
                         socket.close()
                         return@withLock false
                     }
@@ -357,7 +374,6 @@ class AtvRemoteV2Client(
                     return@withLock false
                 }
 
-                // Switch to steady-state read timeout (server pings every ~5s)
                 socket.soTimeout = 25_000
                 remoteSocket = socket
                 remoteOutput = output
@@ -444,42 +460,80 @@ class AtvRemoteV2Client(
         sslContext: SSLContext,
         port: Int,
         readTimeoutMs: Int
-    ): SSLSocket? {
+    ): SocketAttemptOutcome {
         val hosts = buildCandidateHosts()
-        for (host in hosts) {
-            var rawSocket: Socket? = null
-            var sslSocket: SSLSocket? = null
-            try {
-                rawSocket = Socket()
-                rawSocket.connect(InetSocketAddress(host, port), 3_000)
-                rawSocket.tcpNoDelay = true
-                sslSocket = sslContext.socketFactory.createSocket(
-                    rawSocket,
-                    host,
-                    port,
-                    true
-                ) as SSLSocket
+        val errors = mutableListOf<String>()
 
-                // Prefer TLSv1.2 / TLSv1.3 for broad AndroidKeyStore RSA compatibility on Android 10-14 TVs
-                val preferred = listOf("TLSv1.2", "TLSv1.3").filter {
-                    it in sslSocket.supportedProtocols
+        for (host in hosts) {
+            val attempt = tryOpenSingleTlsSocket(sslContext, host, port, readTimeoutMs)
+            if (attempt.socket != null) {
+                lastWorkingHost = host
+                return attempt
+            }
+            errors.add("$host:$port->${attempt.diagnostics}")
+        }
+
+        // If direct port 6467 failed on all local interfaces, probe mDNS for _androidtvremote2._tcp.
+        if (port == PAIRING_PORT) {
+            val discovered = discoverLocalNsdEndpoint()
+            if (discovered != null) {
+                val (nsdHost, nsdRemotePort) = discovered
+                val nsdPairPort = if (nsdRemotePort == REMOTE_PORT) PAIRING_PORT else nsdRemotePort + 1
+                val attempt = tryOpenSingleTlsSocket(sslContext, nsdHost, nsdPairPort, readTimeoutMs)
+                if (attempt.socket != null) {
+                    lastWorkingHost = nsdHost
+                    return attempt
                 }
-                if (preferred.isNotEmpty()) {
-                    sslSocket.enabledProtocols = preferred.toTypedArray()
-                }
-                sslSocket.soTimeout = readTimeoutMs
-                sslSocket.startHandshake()
-                return sslSocket
-            } catch (_: Exception) {
-                runCatching { sslSocket?.close() }
-                runCatching { rawSocket?.close() }
+                errors.add("mDNS($nsdHost:$nsdPairPort)->${attempt.diagnostics}")
             }
         }
-        return null
+
+        return SocketAttemptOutcome(
+            socket = null,
+            diagnostics = errors.take(3).joinToString("; ")
+        )
+    }
+
+    private fun tryOpenSingleTlsSocket(
+        sslContext: SSLContext,
+        host: String,
+        port: Int,
+        readTimeoutMs: Int
+    ): SocketAttemptOutcome {
+        var rawSocket: Socket? = null
+        var sslSocket: SSLSocket? = null
+        return try {
+            rawSocket = Socket()
+            rawSocket.connect(InetSocketAddress(host, port), 2_500)
+            rawSocket.tcpNoDelay = true
+            sslSocket = sslContext.socketFactory.createSocket(
+                rawSocket,
+                host,
+                port,
+                true
+            ) as SSLSocket
+
+            val supported = sslSocket.supportedProtocols
+            val preferred = listOf("TLSv1.2", "TLSv1.3").filter { it in supported }
+            if (preferred.isNotEmpty()) {
+                sslSocket.enabledProtocols = preferred.toTypedArray()
+            }
+            sslSocket.soTimeout = readTimeoutMs
+            sslSocket.startHandshake()
+            SocketAttemptOutcome(sslSocket, "OK")
+        } catch (e: Exception) {
+            runCatching { sslSocket?.close() }
+            runCatching { rawSocket?.close() }
+            val reason = "${e.javaClass.simpleName}(${e.message?.take(60) ?: ""})"
+            SocketAttemptOutcome(null, reason)
+        }
     }
 
     private fun buildCandidateHosts(): List<String> {
-        val hosts = mutableListOf("127.0.0.1")
+        val hosts = mutableListOf<String>()
+        lastWorkingHost?.let { hosts.add(it) }
+        if ("127.0.0.1" !in hosts) hosts.add("127.0.0.1")
+        if ("::1" !in hosts) hosts.add("::1")
         try {
             val ifaces = NetworkInterface.getNetworkInterfaces()
             while (ifaces != null && ifaces.hasMoreElements()) {
@@ -493,47 +547,89 @@ class AtvRemoteV2Client(
                         if (!ip.isNullOrBlank() && ip !in hosts) {
                             hosts.add(ip)
                         }
+                    } else if (addr is Inet6Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                        val ip = addr.hostAddress?.substringBefore('%')
+                        if (!ip.isNullOrBlank() && ip !in hosts) {
+                            hosts.add(ip)
+                        }
                     }
                 }
             }
         } catch (_: Exception) {
-            // Loopback alone is usually sufficient
+            // Loopback addresses are already included
         }
         return hosts
     }
 
-    private fun buildMutualTlsContext(): SSLContext {
-        ensureClientKeyPairExists()
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val privateKey = keyStore.getKey(KEY_ALIAS, null) as PrivateKey
-        val certChain = keyStore.getCertificateChain(KEY_ALIAS)
-            .map { it as X509Certificate }
-            .toTypedArray()
+    @Suppress("DEPRECATION")
+    private fun discoverLocalNsdEndpoint(): Pair<String, Int>? {
+        val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+            ?: return null
+        val latch = CountDownLatch(1)
+        var found: Pair<String, Int>? = null
+        val localIps = buildCandidateHosts().toSet()
 
-        val keyManager = object : X509ExtendedKeyManager() {
-            override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String> =
-                arrayOf(KEY_ALIAS)
+        val discoveryListener = object : NsdManager.DiscoveryListener {
+            override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
+                latch.countDown()
+            }
 
-            override fun chooseClientAlias(
-                keyType: Array<out String>?,
-                issuers: Array<out Principal>?,
-                socket: Socket?
-            ): String = KEY_ALIAS
+            override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) = Unit
+            override fun onDiscoveryStarted(serviceType: String?) = Unit
+            override fun onDiscoveryStopped(serviceType: String?) = Unit
+            override fun onServiceLost(serviceInfo: NsdServiceInfo?) = Unit
 
-            override fun getServerAliases(keyType: String?, issuers: Array<out Principal>?): Array<String> =
-                emptyArray()
-
-            override fun chooseServerAlias(
-                keyType: String?,
-                issuers: Array<out Principal>?,
-                socket: Socket?
-            ): String? = null
-
-            override fun getCertificateChain(alias: String?): Array<X509Certificate> = certChain
-            override fun getPrivateKey(alias: String?): PrivateKey = privateKey
+            override fun onServiceFound(serviceInfo: NsdServiceInfo?) {
+                val info = serviceInfo ?: return
+                try {
+                    nsd.resolveService(info, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(si: NsdServiceInfo?, errorCode: Int) = Unit
+                        override fun onServiceResolved(si: NsdServiceInfo?) {
+                            val host = si?.host?.hostAddress ?: return
+                            val port = si.port
+                            if (host in localIps && port > 0) {
+                                found = host to port
+                                latch.countDown()
+                            }
+                        }
+                    })
+                } catch (_: Exception) {
+                    // Ignore resolve errors
+                }
+            }
         }
 
-        // Local Android TV Remote Service uses a self-signed device cert verified via the 6-hex PIN hash
+        return try {
+            nsd.discoverServices("_androidtvremote2._tcp.", NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+            latch.await(1_800L, TimeUnit.MILLISECONDS)
+            found
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { nsd.stopServiceDiscovery(discoveryListener) }
+        }
+    }
+
+    private fun inspectRemoteServicePackage(): String {
+        return try {
+            val info = context.packageManager.getPackageInfo(
+                "com.google.android.tv.remote.service",
+                PackageManager.GET_META_DATA
+            )
+            "RemoteService v${info.versionName ?: "?"}"
+        } catch (_: Exception) {
+            "RemoteService tidak terdeteksi"
+        }
+    }
+
+    // ---- Pure-software RSA-2048 X.509v3 PKCS#12 client keystore (zero AndroidKeyStore HAL bugs) ----
+
+    private fun buildMutualTlsContext(): SSLContext {
+        val keyStore = loadOrCreateSoftwareKeyStore()
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(keyStore, P12_PASSWORD)
+        }
+
         val trustLocalTv = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
@@ -541,48 +637,101 @@ class AtvRemoteV2Client(
         }
 
         return SSLContext.getInstance("TLS").apply {
-            init(arrayOf(keyManager), arrayOf<TrustManager>(trustLocalTv), SecureRandom())
+            init(kmf.keyManagers, arrayOf<TrustManager>(trustLocalTv), SecureRandom())
         }
     }
 
-    @Synchronized
-    private fun ensureClientKeyPairExists() {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        if (keyStore.containsAlias(KEY_ALIAS)) return
+    private fun loadOrCreateSoftwareKeyStore(): KeyStore {
+        synchronized(certLock) {
+            val file = File(context.applicationContext.filesDir, P12_FILE_NAME)
+            if (file.exists()) {
+                try {
+                    val ks = KeyStore.getInstance("PKCS12")
+                    FileInputStream(file).use { ks.load(it, P12_PASSWORD) }
+                    if (ks.containsAlias(KEY_ALIAS) && ks.getCertificate(KEY_ALIAS) is X509Certificate) {
+                        return ks
+                    }
+                } catch (_: Exception) {
+                    runCatching { file.delete() }
+                }
+            }
 
-        val now = System.currentTimeMillis()
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_DECRYPT
+            val kpg = KeyPairGenerator.getInstance("RSA").apply {
+                initialize(2048, SecureRandom())
+            }
+            val keyPair = kpg.generateKeyPair()
+            val cert = generateSelfSignedX509Cert(keyPair.public.encoded, keyPair.private)
+
+            val ks = KeyStore.getInstance("PKCS12").apply {
+                load(null, P12_PASSWORD)
+                setKeyEntry(KEY_ALIAS, keyPair.private, P12_PASSWORD, arrayOf(cert))
+            }
+            FileOutputStream(file).use { ks.store(it, P12_PASSWORD) }
+            return ks
+        }
+    }
+
+    private fun generateSelfSignedX509Cert(
+        subjectPublicKeyInfoDer: ByteArray,
+        privateKey: java.security.PrivateKey
+    ): X509Certificate {
+        // OIDs: sha256WithRSAEncryption (1.2.840.113549.1.1.11), CN (2.5.4.3), BasicConstraints (2.5.29.19)
+        val oidSha256Rsa = byteArrayOf(0x2A, 0x86.toByte(), 0x48, 0x86.toByte(), 0xF7.toByte(), 0x0D, 0x01, 0x01, 0x0B)
+        val oidCn = byteArrayOf(0x55, 0x04, 0x03)
+        val oidBasicConstraints = byteArrayOf(0x55, 0x1D, 0x13)
+
+        val algId = derTlv(0x30, derOid(oidSha256Rsa) + byteArrayOf(0x05, 0x00))
+        val cnAva = derTlv(0x30, derOid(oidCn) + derTlv(0x0C, "auracast-tv-remote".toByteArray(Charsets.UTF_8)))
+        val name = derTlv(0x30, derTlv(0x31, cnAva))
+        val validity = derTlv(
+            0x30,
+            derTlv(0x17, "250101000000Z".toByteArray(Charsets.US_ASCII)) +
+                derTlv(0x17, "380101000000Z".toByteArray(Charsets.US_ASCII))
         )
-            .setKeySize(2048)
-            .setCertificateSubject(X500Principal("CN=auracast-tv-remote"))
-            .setCertificateSerialNumber(BigInteger.valueOf(1000L))
-            .setCertificateNotBefore(Date(now - 86_400_000L))
-            .setCertificateNotAfter(Date(now + 3650L * 86_400_000L))
-            .setDigests(
-                KeyProperties.DIGEST_NONE,
-                KeyProperties.DIGEST_SHA256,
-                KeyProperties.DIGEST_SHA384,
-                KeyProperties.DIGEST_SHA512
-            )
-            .setSignaturePaddings(
-                KeyProperties.SIGNATURE_PADDING_RSA_PKCS1,
-                KeyProperties.SIGNATURE_PADDING_RSA_PSS
-            )
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1)
-            .build()
+        val bcValue = derTlv(0x04, derTlv(0x30, derTlv(0x01, byteArrayOf(0xFF.toByte()))))
+        val bcExt = derTlv(0x30, derOid(oidBasicConstraints) + derTlv(0x01, byteArrayOf(0xFF.toByte())) + bcValue)
+        val extensions = derTlv(0xA3, derTlv(0x30, bcExt))
 
-        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, ANDROID_KEYSTORE)
-        kpg.initialize(spec)
-        kpg.generateKeyPair()
+        val serial = BigInteger(62, SecureRandom()).abs().add(BigInteger.ONE)
+        val tbs = derTlv(
+            0x30,
+            derTlv(0xA0, derInteger(BigInteger.valueOf(2L))) +
+                derInteger(serial) +
+                algId +
+                name +
+                validity +
+                name +
+                subjectPublicKeyInfoDer +
+                extensions
+        )
+
+        val signatureBytes = Signature.getInstance("SHA256withRSA").apply {
+            initSign(privateKey)
+            update(tbs)
+        }.sign()
+
+        val certDer = derTlv(0x30, tbs + algId + derBitString(signatureBytes))
+        val factory = CertificateFactory.getInstance("X.509")
+        return factory.generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
     }
 
-    private fun getOrCreateClientCertificate(): X509Certificate {
-        ensureClientKeyPairExists()
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        return keyStore.getCertificate(KEY_ALIAS) as X509Certificate
+    private fun derLength(len: Int): ByteArray {
+        if (len < 0x80) return byteArrayOf(len.toByte())
+        val bytes = BigInteger.valueOf(len.toLong()).toByteArray().let {
+            if (it.size > 1 && it[0] == 0.toByte()) it.copyOfRange(1, it.size) else it
+        }
+        return byteArrayOf((0x80 or bytes.size).toByte()) + bytes
     }
+
+    private fun derTlv(tag: Int, content: ByteArray): ByteArray {
+        return byteArrayOf(tag.toByte()) + derLength(content.size) + content
+    }
+
+    private fun derOid(oidBytes: ByteArray): ByteArray = derTlv(0x06, oidBytes)
+
+    private fun derInteger(value: BigInteger): ByteArray = derTlv(0x02, value.toByteArray())
+
+    private fun derBitString(bytes: ByteArray): ByteArray = derTlv(0x03, byteArrayOf(0x00) + bytes)
 
     // ---- Varint-delimited Protobuf wire helpers (polo.proto & remotemessage.proto) ----
 
@@ -646,8 +795,8 @@ class AtvRemoteV2Client(
 
     private fun buildOuterMessage(fieldTag: Int, fieldBytes: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
-        writeTagVarint(out, 1, 2L) // protocol_version = 2
-        writeTagVarint(out, 2, STATUS_OK.toLong()) // status = STATUS_OK (200)
+        writeTagVarint(out, 1, 2L)
+        writeTagVarint(out, 2, STATUS_OK.toLong())
         writeTagBytes(out, fieldTag, fieldBytes)
         return out.toByteArray()
     }
@@ -661,22 +810,22 @@ class AtvRemoteV2Client(
 
     private fun buildHexEncoding(): ByteArray {
         val out = ByteArrayOutputStream()
-        writeTagVarint(out, 1, 3L) // ENCODING_TYPE_HEXADECIMAL = 3
-        writeTagVarint(out, 2, 6L) // symbol_length = 6
+        writeTagVarint(out, 1, 3L)
+        writeTagVarint(out, 2, 6L)
         return out.toByteArray()
     }
 
     private fun buildPairingOptions(): ByteArray {
         val out = ByteArrayOutputStream()
-        writeTagBytes(out, 1, buildHexEncoding()) // input_encodings
-        writeTagVarint(out, 3, 1L) // preferred_role = ROLE_TYPE_INPUT (1)
+        writeTagBytes(out, 1, buildHexEncoding())
+        writeTagVarint(out, 3, 1L)
         return out.toByteArray()
     }
 
     private fun buildPairingConfiguration(): ByteArray {
         val out = ByteArrayOutputStream()
-        writeTagBytes(out, 1, buildHexEncoding()) // encoding
-        writeTagVarint(out, 2, 1L) // client_role = ROLE_TYPE_INPUT (1)
+        writeTagBytes(out, 1, buildHexEncoding())
+        writeTagVarint(out, 2, 1L)
         return out.toByteArray()
     }
 
@@ -688,17 +837,17 @@ class AtvRemoteV2Client(
 
     private fun buildRemoteConfigureMessage(features: Int): ByteArray {
         val devInfo = ByteArrayOutputStream()
-        writeTagVarint(devInfo, 3, 1L) // unknown1 = 1
-        writeTagString(devInfo, 4, "1") // unknown2 = "1"
-        writeTagString(devInfo, 5, "atvremote") // package_name
-        writeTagString(devInfo, 6, "1.0.0") // app_version
+        writeTagVarint(devInfo, 3, 1L)
+        writeTagString(devInfo, 4, "1")
+        writeTagString(devInfo, 5, "atvremote")
+        writeTagString(devInfo, 6, "1.0.0")
 
         val cfg = ByteArrayOutputStream()
-        writeTagVarint(cfg, 1, features.toLong()) // code1
-        writeTagBytes(cfg, 2, devInfo.toByteArray()) // device_info
+        writeTagVarint(cfg, 1, features.toLong())
+        writeTagBytes(cfg, 2, devInfo.toByteArray())
 
         val msg = ByteArrayOutputStream()
-        writeTagBytes(msg, 1, cfg.toByteArray()) // remote_configure
+        writeTagBytes(msg, 1, cfg.toByteArray())
         return msg.toByteArray()
     }
 
@@ -706,7 +855,7 @@ class AtvRemoteV2Client(
         val inner = ByteArrayOutputStream()
         writeTagVarint(inner, 1, features.toLong())
         val msg = ByteArrayOutputStream()
-        writeTagBytes(msg, 2, inner.toByteArray()) // remote_set_active
+        writeTagBytes(msg, 2, inner.toByteArray())
         return msg.toByteArray()
     }
 
@@ -714,16 +863,16 @@ class AtvRemoteV2Client(
         val inner = ByteArrayOutputStream()
         writeTagVarint(inner, 1, val1)
         val msg = ByteArrayOutputStream()
-        writeTagBytes(msg, 9, inner.toByteArray()) // remote_ping_response
+        writeTagBytes(msg, 9, inner.toByteArray())
         return msg.toByteArray()
     }
 
     private fun buildRemoteKeyInjectMessage(keyCode: Int, direction: Int): ByteArray {
         val inner = ByteArrayOutputStream()
-        writeTagVarint(inner, 1, keyCode.toLong()) // key_code
-        writeTagVarint(inner, 2, direction.toLong()) // direction = SHORT (3)
+        writeTagVarint(inner, 1, keyCode.toLong())
+        writeTagVarint(inner, 2, direction.toLong())
         val msg = ByteArrayOutputStream()
-        writeTagBytes(msg, 10, inner.toByteArray()) // remote_key_inject
+        writeTagBytes(msg, 10, inner.toByteArray())
         return msg.toByteArray()
     }
 
@@ -848,8 +997,9 @@ class AtvRemoteV2Client(
         private const val PAIRING_PORT = 6467
         private const val REMOTE_PORT = 6466
         private const val STATUS_OK = 200
-        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        private const val KEY_ALIAS = "auracast_atv_remote_v2_client"
+        private const val P12_FILE_NAME = "auracast_atv_remote_v2.p12"
+        private const val KEY_ALIAS = "auracast_atv_remote"
+        private val P12_PASSWORD = charArrayOf('a', 'u', 'r', 'a', '2', '0', '2', '6')
 
         // PING (1) | KEY (2) | POWER (32) | VOLUME (64) | APP_LINK (512)
         private const val DEFAULT_FEATURES = 1 or 2 or 32 or 64 or 512
@@ -858,7 +1008,6 @@ class AtvRemoteV2Client(
         const val DIRECTION_END_LONG = 2
         const val DIRECTION_SHORT = 3
 
-        // Android RemoteKeyCode constants (remotemessage.proto)
         const val KEYCODE_HOME = 3
         const val KEYCODE_BACK = 4
         const val KEYCODE_DPAD_UP = 19

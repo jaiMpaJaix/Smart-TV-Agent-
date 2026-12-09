@@ -1,6 +1,6 @@
 import type { PreferredResolution } from "@/types/database";
 
-export const AURACAST_APP_VERSION = "4.2.0";
+export const AURACAST_APP_VERSION = "4.2.1";
 
 export type TvPresencePayload = {
   role: "tv";

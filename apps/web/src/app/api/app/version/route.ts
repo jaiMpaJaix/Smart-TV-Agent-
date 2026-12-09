@@ -7,7 +7,7 @@ import {
 export const dynamic = "force-dynamic";
 
 const GITHUB_REPO = "jaiMpaJaix/Smart-TV-Agent-";
-const FALLBACK_VERSION = "4.2.0";
+const FALLBACK_VERSION = "4.2.1";
 
 export interface AppVersionManifest {
   maintenance: boolean;

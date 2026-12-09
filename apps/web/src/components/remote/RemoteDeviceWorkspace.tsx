@@ -97,7 +97,12 @@ export function RemoteDeviceWorkspace({
   const [sendingUpdate, setSendingUpdate] = useState(false);
 
   const [atvPairingOpen, setAtvPairingOpen] = useState(false);
-  const [atvAwaitingPin, setAtvAwaitingPin] = useState(false);
+  const [atvPairStartCmdId, setAtvPairStartCmdId] = useState<string | null>(
+    null
+  );
+  const [atvPairConfirmCmdId, setAtvPairConfirmCmdId] = useState<string | null>(
+    null
+  );
   const [atvPairPin, setAtvPairPin] = useState("");
   const [atvPairBusy, setAtvPairBusy] = useState(false);
 
@@ -270,10 +275,30 @@ export function RemoteDeviceWorkspace({
     presence.appVersion && isAtLeastSemver(presence.appVersion, "2.1.0")
   );
 
+  const atvStartEvent = atvPairStartCmdId
+    ? events.find((evt) => evt.cmd_id === atvPairStartCmdId) ?? null
+    : null;
+  const atvConfirmEvent = atvPairConfirmCmdId
+    ? events.find((evt) => evt.cmd_id === atvPairConfirmCmdId) ?? null
+    : null;
+  const atvStarting = atvPairBusy || (atvPairStartCmdId !== null && atvStartEvent === null);
+  const atvConfirming =
+    atvPairConfirmCmdId !== null && atvConfirmEvent === null;
+  const atvAwaitingPin =
+    atvStartEvent?.type === "CMD_ACK" && atvConfirmEvent?.type !== "CMD_ACK";
+  const atvInlineError =
+    atvConfirmEvent?.type === "ERROR"
+      ? atvConfirmEvent.message
+      : atvStartEvent?.type === "ERROR"
+      ? atvStartEvent.message
+      : null;
+
   const latestAlertEvent =
     events[0] &&
     (events[0].type === "PERMISSION_REQUIRED" || events[0].type === "ERROR") &&
-    events[0].timestamp !== dismissedEventTs
+    events[0].timestamp !== dismissedEventTs &&
+    events[0].cmd_id !== atvPairStartCmdId &&
+    events[0].cmd_id !== atvPairConfirmCmdId
       ? events[0]
       : null;
 
@@ -432,17 +457,16 @@ export function RemoteDeviceWorkspace({
     setError(null);
     setFeedback(null);
     setAtvPairBusy(true);
+    setAtvPairConfirmCmdId(null);
+    setAtvPairPin("");
     try {
       const result = await sendCommand("ATV_PAIR_START", {});
       if (!result.ok && result.error) {
+        setAtvPairStartCmdId(null);
         setError(result.error);
       } else {
         setAtvPairingOpen(true);
-        setAtvAwaitingPin(true);
-        setAtvPairPin("");
-        setFeedback(
-          "Permintaan kode pairing dikirim. Lihat 6 huruf/angka di layar TV lalu masukkan di bawah."
-        );
+        setAtvPairStartCmdId(result.cmdId);
       }
     } finally {
       setAtvPairBusy(false);
@@ -466,12 +490,7 @@ export function RemoteDeviceWorkspace({
       if (!result.ok && result.error) {
         setError(result.error);
       } else {
-        setAtvPairPin("");
-        setAtvAwaitingPin(false);
-        setAtvPairingOpen(false);
-        setFeedback(
-          "Kode pairing dikirim ke TV. Tunggu 1-2 detik hingga status Remote Hardware aktif."
-        );
+        setAtvPairConfirmCmdId(result.cmdId);
       }
     } finally {
       setAtvPairBusy(false);
@@ -902,24 +921,40 @@ export function RemoteDeviceWorkspace({
               </p>
             </div>
 
+            {atvInlineError ? (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-[#c93b5a] bg-[#261018] p-3 text-xs leading-relaxed text-[#fda4af]"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="break-words">{atvInlineError}</span>
+              </div>
+            ) : null}
+
             {!atvAwaitingPin ? (
               <div className="flex flex-wrap items-center gap-2">
                 <GlassButton
                   variant="primary"
-                  disabled={channelState !== "connected" || atvPairBusy}
+                  disabled={channelState !== "connected" || atvStarting}
                   onClick={() => void handleStartAtvPair()}
                 >
                   <Gamepad2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>
-                    {atvPairBusy
-                      ? "Meminta kode ke TV..."
+                    {atvStarting
+                      ? "Menghubungkan ke TV (tunggu 3-5 detik)..."
+                      : atvInlineError
+                      ? "Coba Munculkan Kode Lagi"
                       : "Munculkan Kode 6 Karakter di TV"}
                   </span>
                 </GlassButton>
                 {atvPairingOpen && presence.tvRemotePaired ? (
                   <GlassButton
                     variant="secondary"
-                    onClick={() => setAtvPairingOpen(false)}
+                    onClick={() => {
+                      setAtvPairingOpen(false);
+                      setAtvPairStartCmdId(null);
+                      setAtvPairConfirmCmdId(null);
+                    }}
                   >
                     Tutup
                   </GlassButton>
@@ -930,11 +965,15 @@ export function RemoteDeviceWorkspace({
                 onSubmit={(e) => void handleConfirmAtvPair(e)}
                 className="space-y-2.5"
               >
+                <p className="rounded-lg border border-[#1d6f56] bg-[#0c211b] px-3 py-2 text-xs text-[#6ee7b7]">
+                  Kode pairing sudah muncul di layar Google TV Anda. Ketik 6
+                  huruf/angka tersebut di bawah ini.
+                </p>
                 <label
                   htmlFor="atv-pair-pin-input"
                   className="block text-xs font-medium text-[#f4f6fa]"
                 >
-                  Ketik 6 kode huruf/angka yang muncul di layar TV Anda:
+                  Kode 6 karakter dari layar TV:
                 </label>
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <input
@@ -958,19 +997,19 @@ export function RemoteDeviceWorkspace({
                       variant="primary"
                       disabled={
                         channelState !== "connected" ||
-                        atvPairBusy ||
+                        atvConfirming ||
                         atvPairPin.length !== 6
                       }
                     >
                       <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>
-                        {atvPairBusy ? "Memverifikasi..." : "Konfirmasi Kode"}
+                        {atvConfirming ? "Memverifikasi..." : "Konfirmasi Kode"}
                       </span>
                     </GlassButton>
                     <GlassButton
                       type="button"
                       variant="secondary"
-                      disabled={channelState !== "connected" || atvPairBusy}
+                      disabled={channelState !== "connected" || atvStarting}
                       onClick={() => void handleStartAtvPair()}
                     >
                       Minta Kode Baru
