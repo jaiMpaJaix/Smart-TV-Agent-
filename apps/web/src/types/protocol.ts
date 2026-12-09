@@ -1,6 +1,6 @@
 import type { PreferredResolution } from "@/types/database";
 
-export const AURACAST_APP_VERSION = "4.0.0";
+export const AURACAST_APP_VERSION = "4.1.0";
 
 export type TvPresencePayload = {
   role: "tv";
@@ -24,12 +24,14 @@ export type StreamQuality = {
 };
 
 export const QUALITY_PRESETS: Record<PreferredResolution, StreamQuality> = {
-  "480p": { width: 854, height: 480, fps: 15 },
+  "480p": { width: 848, height: 480, fps: 15 },
   "720p": { width: 1280, height: 720, fps: 20 },
 };
 
 export type SignalType =
   | "REQUEST_STREAM"
+  | "START_RELAY_FALLBACK"
+  | "VIDEO_FRAME"
   | "STOP_STREAM"
   | "OFFER"
   | "ANSWER"
@@ -49,6 +51,9 @@ export type SignalMessage = {
     sdp?: string;
     candidate?: IceCandidatePayload;
     quality?: StreamQuality;
+    frame_jpeg?: string;
+    width?: number;
+    height?: number;
   };
 };
 

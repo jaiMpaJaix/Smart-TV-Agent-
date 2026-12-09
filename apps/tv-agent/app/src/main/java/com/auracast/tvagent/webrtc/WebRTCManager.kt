@@ -2,6 +2,10 @@ package com.auracast.tvagent.webrtc
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
+import android.util.Base64
 import com.auracast.tvagent.data.AuraCastJson
 import com.auracast.tvagent.data.IceCandidatePayload
 import com.auracast.tvagent.data.IceServerDto
@@ -30,8 +34,13 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
+import org.webrtc.VideoTrack
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
 
 class WebRTCManager(
     private val context: Context,
@@ -42,6 +51,12 @@ class WebRTCManager(
     private val onProjectionRevoked: () -> Unit
 ) {
 
+    private data class EncodedRelayFrame(
+        val base64Jpeg: String,
+        val width: Int,
+        val height: Int
+    )
+
     @Volatile
     private var projectionIntent: Intent? = null
     private var eglBase: EglBase? = null
@@ -50,11 +65,55 @@ class WebRTCManager(
 
     private var peerConnection: PeerConnection? = null
     private var controlDataChannel: DataChannel? = null
+    private var activeVideoTrack: VideoTrack? = null
     private var activeSessionId: String? = null
     private var disconnectWatchdogJob: Job? = null
+    private var relaySafetyTimeoutJob: Job? = null
     private val pendingIceCandidates = mutableListOf<IceCandidate>()
+
     @Volatile
     private var remoteDescriptionSet = false
+
+    @Volatile
+    private var relayFallbackActive = false
+
+    @Volatile
+    private var lastRelaySentMs = 0L
+
+    @Volatile
+    private var lastCachedFrame: EncodedRelayFrame? = null
+
+    private val encodingRelayFrame = AtomicBoolean(false)
+
+    private val relayVideoSink = VideoSink { frame ->
+        val needInitialCache = lastCachedFrame == null
+        if (!relayFallbackActive && !needInitialCache) return@VideoSink
+
+        val now = System.currentTimeMillis()
+        if (!needInitialCache && now - lastRelaySentMs < RELAY_FRAME_INTERVAL_MS) {
+            return@VideoSink
+        }
+        if (!encodingRelayFrame.compareAndSet(false, true)) {
+            return@VideoSink
+        }
+
+        frame.retain()
+        scope.launch(Dispatchers.Default) {
+            try {
+                val encoded = encodeFrameToJpeg(frame)
+                if (encoded != null) {
+                    lastCachedFrame = encoded
+                    if (relayFallbackActive) {
+                        lastRelaySentMs = System.currentTimeMillis()
+                        sendRelayFrame(encoded)
+                    }
+                }
+            } finally {
+                frame.release()
+                encodingRelayFrame.set(false)
+            }
+        }
+    }
 
     @Synchronized
     private fun ensureWebRtcInitialized(): Boolean {
@@ -68,7 +127,8 @@ class WebRTCManager(
                     .setEnableInternalTracer(false)
                     .createInitializationOptions()
             )
-            val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
+            // Disable H.264 High Profile for broad compatibility across Android TV 10-14 chipsets
+            val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, false)
             val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
             val factory = PeerConnectionFactory.builder()
                 .setVideoEncoderFactory(encoderFactory)
@@ -129,7 +189,11 @@ class WebRTCManager(
         stopStream()
         activeSessionId = sessionId
         remoteDescriptionSet = false
-        pendingIceCandidates.clear()
+        relayFallbackActive = false
+        lastCachedFrame = null
+        synchronized(pendingIceCandidates) {
+            pendingIceCandidates.clear()
+        }
 
         val iceServers = toWebRtcIceServers(iceServerDtos)
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
@@ -165,14 +229,18 @@ class WebRTCManager(
                         PeerConnection.IceConnectionState.CONNECTED,
                         PeerConnection.IceConnectionState.COMPLETED -> {
                             disconnectWatchdogJob?.cancel()
+                            // Upgrade seamlessly from Relay Fallback to full 15-20 FPS WebRTC
+                            relayFallbackActive = false
+                            relaySafetyTimeoutJob?.cancel()
                             onStreamStateChanged(true)
                         }
 
                         PeerConnection.IceConnectionState.DISCONNECTED,
                         PeerConnection.IceConnectionState.FAILED,
                         PeerConnection.IceConnectionState.CLOSED -> {
-                            // PRD F2: auto-stop capturer if disconnected > 10 seconds
-                            startDisconnectWatchdog()
+                            if (!relayFallbackActive) {
+                                startDisconnectWatchdog()
+                            }
                         }
 
                         else -> Unit
@@ -231,6 +299,8 @@ class WebRTCManager(
             return false
         }
 
+        activeVideoTrack = videoTrack
+        videoTrack.addSink(relayVideoSink)
         pc.addTrack(videoTrack, listOf("auracast_stream"))
 
         val constraints = MediaConstraints().apply {
@@ -257,6 +327,58 @@ class WebRTCManager(
                 }, offer)
             }
         }, constraints)
+
+        return true
+    }
+
+    /**
+     * Activates low-bandwidth JPEG frame relay over Supabase Realtime WebSocket whenever
+     * direct WebRTC ICE cannot penetrate cellular 4G/5G CGNAT without a TURN server.
+     */
+    fun enableRelayFallback(sessionId: String?, quality: StreamQuality): Boolean {
+        if (!hasScreenPermission() || !ensureWebRtcInitialized()) {
+            return false
+        }
+        val factory = peerConnectionFactory ?: return false
+        val helper = capturerHelper ?: return false
+
+        if (!sessionId.isNullOrBlank()) {
+            activeSessionId = sessionId
+        }
+
+        if (activeVideoTrack == null) {
+            val videoTrack = helper.startCapture(
+                factory = factory,
+                width = quality.width,
+                height = quality.height,
+                fps = quality.fps
+            ) ?: return false
+            activeVideoTrack = videoTrack
+            videoTrack.addSink(relayVideoSink)
+        }
+
+        disconnectWatchdogJob?.cancel()
+        relayFallbackActive = true
+        lastRelaySentMs = 0L
+        onStreamStateChanged(true)
+
+        // Immediately send the cached frame so even a static TV Home screen appears right away
+        lastCachedFrame?.let { cached ->
+            scope.launch(Dispatchers.IO) {
+                if (relayFallbackActive) {
+                    sendRelayFrame(cached)
+                }
+            }
+        }
+
+        // Safety auto-stop after 5.5 minutes if web disconnects without sending STOP_STREAM
+        relaySafetyTimeoutJob?.cancel()
+        relaySafetyTimeoutJob = scope.launch {
+            delay(RELAY_MAX_DURATION_MS)
+            if (relayFallbackActive) {
+                stopStream()
+            }
+        }
 
         return true
     }
@@ -291,20 +413,129 @@ class WebRTCManager(
         pc.addIceCandidate(candidate)
     }
 
+    private suspend fun sendRelayFrame(frame: EncodedRelayFrame) {
+        sendSignal(
+            SignalMessage(
+                type = "VIDEO_FRAME",
+                sender = "tv",
+                sessionId = activeSessionId,
+                payload = SignalPayload(
+                    frameJpeg = frame.base64Jpeg,
+                    width = frame.width,
+                    height = frame.height
+                )
+            )
+        )
+    }
+
+    private fun encodeFrameToJpeg(frame: VideoFrame): EncodedRelayFrame? {
+        val i420 = try {
+            frame.buffer.toI420()
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+
+        return try {
+            val srcW = i420.width
+            val srcH = i420.height
+            if (srcW < 16 || srcH < 16) return null
+
+            val step = if (srcW >= 768) 2 else 1
+            val outW = ((srcW / step) / 2) * 2
+            val outH = ((srcH / step) / 2) * 2
+            if (outW < 16 || outH < 16) return null
+
+            val yBuf = i420.dataY
+            val uBuf = i420.dataU
+            val vBuf = i420.dataV
+            val yStride = i420.strideY
+            val uStride = i420.strideU
+            val vStride = i420.strideV
+            val yBase = yBuf.position()
+            val uBase = uBuf.position()
+            val vBase = vBuf.position()
+            val yMax = yBuf.limit() - 1
+            val uMax = uBuf.limit() - 1
+            val vMax = vBuf.limit() - 1
+
+            val nv21 = ByteArray(outW * outH * 3 / 2)
+            var dstY = 0
+            for (y in 0 until outH) {
+                val srcRow = yBase + (y * step) * yStride
+                for (x in 0 until outW) {
+                    val idx = (srcRow + x * step).coerceAtMost(yMax)
+                    nv21[dstY++] = yBuf.get(idx)
+                }
+            }
+
+            val maxSrcChromaY = ((srcH + 1) / 2) - 1
+            val maxSrcChromaX = ((srcW + 1) / 2) - 1
+            var dstUv = outW * outH
+            for (cy in 0 until (outH / 2)) {
+                val srcCy = (cy * step).coerceAtMost(maxSrcChromaY)
+                val vRow = vBase + srcCy * vStride
+                val uRow = uBase + srcCy * uStride
+                for (cx in 0 until (outW / 2)) {
+                    val srcCx = (cx * step).coerceAtMost(maxSrcChromaX)
+                    nv21[dstUv++] = vBuf.get((vRow + srcCx).coerceAtMost(vMax))
+                    nv21[dstUv++] = uBuf.get((uRow + srcCx).coerceAtMost(uMax))
+                }
+            }
+
+            val yuvImage = YuvImage(nv21, ImageFormat.NV21, outW, outH, null)
+            val baos = ByteArrayOutputStream()
+            yuvImage.compressToJpeg(Rect(0, 0, outW, outH), 50, baos)
+            var jpegBytes = baos.toByteArray()
+            if (jpegBytes.size > MAX_RELAY_JPEG_BYTES) {
+                baos.reset()
+                yuvImage.compressToJpeg(Rect(0, 0, outW, outH), 34, baos)
+                jpegBytes = baos.toByteArray()
+            }
+            if (jpegBytes.isEmpty() || jpegBytes.size > MAX_RELAY_JPEG_BYTES * 2) {
+                return null
+            }
+
+            EncodedRelayFrame(
+                base64Jpeg = Base64.encodeToString(jpegBytes, Base64.NO_WRAP),
+                width = outW,
+                height = outH
+            )
+        } catch (_: Throwable) {
+            null
+        } finally {
+            i420.release()
+        }
+    }
+
     private fun startDisconnectWatchdog() {
         disconnectWatchdogJob?.cancel()
         disconnectWatchdogJob = scope.launch {
             delay(DISCONNECT_TIMEOUT_MS)
-            stopStream()
+            if (!relayFallbackActive) {
+                stopStream()
+            }
         }
     }
 
     fun stopStream() {
         disconnectWatchdogJob?.cancel()
         disconnectWatchdogJob = null
+        relaySafetyTimeoutJob?.cancel()
+        relaySafetyTimeoutJob = null
+        relayFallbackActive = false
+        lastCachedFrame = null
         remoteDescriptionSet = false
-        pendingIceCandidates.clear()
+        synchronized(pendingIceCandidates) {
+            pendingIceCandidates.clear()
+        }
         activeSessionId = null
+
+        try {
+            activeVideoTrack?.removeSink(relayVideoSink)
+        } catch (_: Exception) {
+            // Ignore
+        }
+        activeVideoTrack = null
 
         capturerHelper?.stopCapture()
 
@@ -368,8 +599,13 @@ class WebRTCManager(
 
         if (result.isEmpty()) {
             result.add(
-                PeerConnection.IceServer.builder("stun:stun.l.google.com:19302")
-                    .createIceServer()
+                PeerConnection.IceServer.builder(
+                    listOf(
+                        "stun:stun.cloudflare.com:3478",
+                        "stun:stun.l.google.com:19302",
+                        "stun:stun1.l.google.com:19302"
+                    )
+                ).createIceServer()
             )
         }
 
@@ -384,6 +620,9 @@ class WebRTCManager(
     }
 
     companion object {
-        private const val DISCONNECT_TIMEOUT_MS = 10_000L
+        private const val DISCONNECT_TIMEOUT_MS = 12_000L
+        private const val RELAY_FRAME_INTERVAL_MS = 650L
+        private const val RELAY_MAX_DURATION_MS = 330_000L
+        private const val MAX_RELAY_JPEG_BYTES = 70_000
     }
 }

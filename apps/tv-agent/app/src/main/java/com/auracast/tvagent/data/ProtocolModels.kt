@@ -79,7 +79,7 @@ data class TvPresencePayload(
 
 @Serializable
 data class StreamQuality(
-    val width: Int = 854,
+    val width: Int = 848,
     val height: Int = 480,
     val fps: Int = 15
 )
@@ -95,7 +95,10 @@ data class IceCandidatePayload(
 data class SignalPayload(
     val sdp: String? = null,
     val candidate: IceCandidatePayload? = null,
-    val quality: StreamQuality? = null
+    val quality: StreamQuality? = null,
+    @SerialName("frame_jpeg") val frameJpeg: String? = null,
+    val width: Int? = null,
+    val height: Int? = null
 )
 
 @Serializable

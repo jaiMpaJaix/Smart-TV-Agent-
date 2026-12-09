@@ -26,8 +26,8 @@ android {
         applicationId = "com.auracast.remote"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "4.0.0"
+        versionCode = 6
+        versionName = "4.1.0"
 
         val webUrl = resolveConfig("AURACAST_WEB_URL")
         buildConfigField("String", "AURACAST_WEB_URL", "\"$webUrl\"")

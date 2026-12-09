@@ -1,9 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type SyntheticEvent,
+} from "react";
 import {
   AlertCircle,
   Hand,
+  Loader2,
   Maximize2,
   Play,
   RefreshCw,
@@ -20,6 +27,16 @@ import type {
   StreamViewerState,
 } from "@/hooks/useWebRTCViewer";
 
+// 1x1 transparent GIF prevents Android WebView from painting its giant grey default Play poster
+const TRANSPARENT_POSTER =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+let rippleSeq = 0;
+function nextRippleId(): number {
+  rippleSeq += 1;
+  return rippleSeq;
+}
+
 interface VideoViewportProps {
   deviceName: string;
   connectionState: DeviceConnectionState;
@@ -31,6 +48,8 @@ interface VideoViewportProps {
   lastCommandLatencyMs: number | null;
   viewerState: StreamViewerState;
   remoteStream: MediaStream | null;
+  fallbackFrameUrl?: string | null;
+  iceStateLabel?: string | null;
   streamError: string | null;
   idleWarning: boolean;
   metrics: StreamMetrics;
@@ -52,6 +71,8 @@ export function VideoViewport({
   lastCommandLatencyMs,
   viewerState,
   remoteStream,
+  fallbackFrameUrl = null,
+  iceStateLabel = null,
   streamError,
   idleWarning,
   metrics,
@@ -63,6 +84,7 @@ export function VideoViewport({
 }: VideoViewportProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
+  const [decodedStream, setDecodedStream] = useState<MediaStream | null>(null);
   const [tapRipple, setTapRipple] = useState<{
     xPct: number;
     yPct: number;
@@ -76,12 +98,24 @@ export function VideoViewport({
     if (remoteStream) {
       videoEl.srcObject = remoteStream;
       void videoEl.play().catch(() => {
-        // Autoplay muted should succeed; user can tap play if blocked
+        // Autoplay muted should succeed; retried again on loadedmetadata/canplay
       });
     } else {
       videoEl.srcObject = null;
     }
   }, [remoteStream]);
+
+  function handleVideoReady(event: SyntheticEvent<HTMLVideoElement>) {
+    const videoEl = event.currentTarget;
+    if (videoEl.paused) {
+      void videoEl.play().catch(() => {
+        // Ignore transient play rejections
+      });
+    }
+    if (remoteStream && videoEl.videoWidth > 0 && videoEl.readyState >= 2) {
+      setDecodedStream(remoteStream);
+    }
+  }
 
   async function handleFullscreen() {
     const container = frameRef.current;
@@ -98,8 +132,15 @@ export function VideoViewport({
     }
   }
 
+  const hasWebRtcFrame = remoteStream !== null && decodedStream === remoteStream;
+  const isRelayMode = fallbackFrameUrl !== null && !hasWebRtcFrame;
+  const hasVisibleVisual = hasWebRtcFrame || isRelayMode;
+  const isStreaming =
+    viewerState === "streaming" && (remoteStream !== null || isRelayMode);
+  const isBusy = viewerState === "requesting" || viewerState === "connecting";
+
   function handleVideoStageClick(event: MouseEvent<HTMLDivElement>) {
-    if (!isStreaming || !onTapScreen) return;
+    if (!hasVisibleVisual || !onTapScreen) return;
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
@@ -112,7 +153,7 @@ export function VideoViewport({
       Math.max(0.02, (event.clientY - rect.top) / rect.height)
     );
 
-    const rippleId = Date.now();
+    const rippleId = nextRippleId();
     setTapRipple({ xPct: xRatio * 100, yPct: yRatio * 100, id: rippleId });
     window.setTimeout(() => {
       setTapRipple((prev) => (prev?.id === rippleId ? null : prev));
@@ -120,9 +161,6 @@ export function VideoViewport({
 
     onTapScreen(xRatio, yRatio);
   }
-
-  const isStreaming = viewerState === "streaming" && remoteStream !== null;
-  const isBusy = viewerState === "requesting" || viewerState === "connecting";
 
   return (
     <div
@@ -142,15 +180,15 @@ export function VideoViewport({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-[#a8b0c2]">
-          {isStreaming && metrics.fps !== null ? (
+          {hasVisibleVisual && metrics.fps !== null ? (
             <span>{metrics.fps} FPS</span>
           ) : null}
-          {isStreaming && metrics.rttMs !== null ? (
+          {hasWebRtcFrame && metrics.rttMs !== null ? (
             <span>{metrics.rttMs} ms</span>
           ) : lastCommandLatencyMs !== null ? (
             <span>{lastCommandLatencyMs} ms</span>
           ) : null}
-          {isStreaming && metrics.routeType ? (
+          {hasVisibleVisual && metrics.routeType ? (
             <span className="rounded border border-[#242836] bg-[#111218] px-1.5 py-0.5 text-[#f4f6fa]">
               {metrics.routeType}
             </span>
@@ -164,22 +202,40 @@ export function VideoViewport({
       <div
         ref={frameRef}
         onClick={handleVideoStageClick}
-        className={`relative aspect-video min-h-[196px] w-full bg-[#07070a] sm:min-h-0 ${
-          isStreaming && onTapScreen ? "cursor-crosshair select-none" : ""
+        className={`relative aspect-video min-h-[196px] w-full overflow-hidden bg-[#07070a] sm:min-h-0 ${
+          hasVisibleVisual && onTapScreen ? "cursor-crosshair select-none" : ""
         }`}
       >
+        {/* Keep video mounted with opacity (not display:none) while stream attaches so Android WebView decodes frame #1 */}
         <video
           ref={videoRef}
           autoPlay
           playsInline
           muted
+          poster={TRANSPARENT_POSTER}
           width={1280}
           height={720}
+          onLoadedMetadata={handleVideoReady}
+          onLoadedData={handleVideoReady}
+          onCanPlay={handleVideoReady}
+          onPlaying={handleVideoReady}
+          onResize={handleVideoReady}
           aria-label={`Tampilan layar langsung ${deviceName}`}
-          className={`h-full w-full object-contain ${
-            isStreaming ? "block" : "hidden"
+          className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-200 ${
+            hasWebRtcFrame ? "opacity-100" : "pointer-events-none opacity-0"
           }`}
         />
+
+        {/* Automatic cross-network 4G/5G Relay visual layer when direct WebRTC is blocked by cellular CGNAT */}
+        {isRelayMode && fallbackFrameUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={fallbackFrameUrl}
+            alt={`Tampilan layar langsung ${deviceName} (Mode Relay)`}
+            draggable={false}
+            className="absolute inset-0 h-full w-full object-contain"
+          />
+        ) : null}
 
         {tapRipple ? (
           <span
@@ -188,26 +244,36 @@ export function VideoViewport({
               left: `${tapRipple.xPct}%`,
               top: `${tapRipple.yPct}%`,
             }}
-            className="pointer-events-none absolute h-9 w-9 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#38bdf8] bg-[#38bdf8]/25"
+            className="pointer-events-none absolute z-10 h-9 w-9 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#38bdf8] bg-[#38bdf8]/25"
           />
         ) : null}
 
-        {isStreaming && onTapScreen ? (
-          <div className="pointer-events-none absolute bottom-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#242836] bg-[#07070a]/85 px-2.5 py-1 text-[11px] font-medium text-[#f4f6fa]">
+        {hasVisibleVisual && onTapScreen ? (
+          <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 rounded-lg border border-[#242836] bg-[#07070a]/85 px-2.5 py-1 text-[11px] font-medium text-[#f4f6fa]">
             <Hand className="h-3.5 w-3.5 text-[#38bdf8]" aria-hidden="true" />
-            <span>Tap langsung pada layar TV untuk klik</span>
+            <span>
+              {isRelayMode
+                ? "Mode Relay 4G/5G · Tap layar TV tetap aktif"
+                : "Tap langsung pada layar TV untuk klik"}
+            </span>
           </div>
         ) : null}
 
-        {!isStreaming ? (
-          <div className="flex h-full w-full flex-col items-center justify-center px-4 py-3 text-center">
+        {!hasVisibleVisual ? (
+          <div className="relative z-10 flex h-full w-full flex-col items-center justify-center px-4 py-3 text-center">
             <div className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#242836] bg-[#111218] text-[#38bdf8]">
-              <Tv className="h-4 w-4" aria-hidden="true" />
+              {isBusy || isStreaming || viewerState === "reconnecting" ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Tv className="h-4 w-4" aria-hidden="true" />
+              )}
             </div>
 
             <h2 className="mt-2 text-sm font-semibold text-[#f4f6fa]">
               {isBusy
                 ? "Menghubungkan layar langsung TV..."
+                : isStreaming
+                ? "Menunggu frame pertama dari TV..."
                 : viewerState === "reconnecting"
                 ? "Menyambungkan ulang stream..."
                 : tvOnline
@@ -218,8 +284,9 @@ export function VideoViewport({
             </h2>
 
             <p className="mt-1 max-w-md text-xs leading-snug text-[#a8b0c2]">
-              {isBusy
-                ? "Menyiapkan jalur video WebRTC lintas jaringan."
+              {isBusy || isStreaming || viewerState === "reconnecting"
+                ? iceStateLabel ??
+                  "Menyiapkan jalur video WebRTC lintas jaringan."
                 : tvOnline
                 ? screenReady
                   ? "Nyalakan Live View agar Anda bisa melihat layar TV sambil menekan tombol navigasi tepat di bawahnya."
@@ -228,7 +295,7 @@ export function VideoViewport({
             </p>
 
             <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
-              {isBusy ? (
+              {isBusy || isStreaming || viewerState === "reconnecting" ? (
                 <GlassButton
                   variant="secondary"
                   onClick={onStopStream}
@@ -303,7 +370,7 @@ export function VideoViewport({
             </GlassButton>
           </div>
 
-          {isStreaming ? (
+          {hasVisibleVisual ? (
             <GlassButton
               variant="secondary"
               onClick={() => void handleFullscreen()}

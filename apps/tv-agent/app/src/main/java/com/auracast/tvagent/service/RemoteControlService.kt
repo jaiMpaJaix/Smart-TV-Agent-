@@ -521,6 +521,28 @@ class RemoteControlService : Service() {
                     }
                 }
 
+                "START_RELAY_FALLBACK" -> {
+                    if (!webRTCManager.hasScreenPermission()) {
+                        sendEventToWeb(
+                            TvEventMessage(
+                                type = "PERMISSION_REQUIRED",
+                                message = "Izin Rekam Layar (MediaProjection) belum diaktifkan di layar TV."
+                            )
+                        )
+                        return@launch
+                    }
+                    val quality = signal.payload?.quality ?: defaultStreamQuality()
+                    val activated = webRTCManager.enableRelayFallback(signal.sessionId, quality)
+                    if (!activated) {
+                        sendEventToWeb(
+                            TvEventMessage(
+                                type = "ERROR",
+                                message = "Gagal mengaktifkan Mode Relay Layar di TV."
+                            )
+                        )
+                    }
+                }
+
                 "STOP_STREAM" -> {
                     webRTCManager.stopStream()
                 }
@@ -544,7 +566,7 @@ class RemoteControlService : Service() {
         return if (prefs.preferredResolution == "720p") {
             StreamQuality(width = 1280, height = 720, fps = 20)
         } else {
-            StreamQuality(width = 854, height = 480, fps = 15)
+            StreamQuality(width = 848, height = 480, fps = 15)
         }
     }
 

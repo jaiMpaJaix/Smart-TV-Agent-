@@ -126,6 +126,8 @@ export function RemoteDeviceWorkspace({
   const {
     viewerState,
     remoteStream,
+    fallbackFrameUrl,
+    iceStateLabel,
     streamError,
     idleWarning,
     metrics,
@@ -941,6 +943,8 @@ export function RemoteDeviceWorkspace({
               lastCommandLatencyMs={lastLatencyMs}
               viewerState={viewerState}
               remoteStream={remoteStream}
+              fallbackFrameUrl={fallbackFrameUrl}
+              iceStateLabel={iceStateLabel}
               streamError={streamError}
               idleWarning={idleWarning}
               metrics={metrics}

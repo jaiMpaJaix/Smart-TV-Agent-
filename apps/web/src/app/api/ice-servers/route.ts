@@ -127,6 +127,24 @@ async function fetchTurnServers(
   }
 }
 
+function getStaticTurnServers(): IceServerConfig[] {
+  const rawUrls = process.env.TURN_URLS?.trim();
+  const username = process.env.TURN_USERNAME?.trim();
+  const credential = process.env.TURN_CREDENTIAL?.trim();
+  if (!rawUrls) return [];
+
+  const urls = rawUrls
+    .split(",")
+    .map((u) => u.trim())
+    .filter((u) => u.startsWith("turn:") || u.startsWith("turns:"));
+  if (urls.length === 0) return [];
+
+  const entry: IceServerConfig = { urls: urls.length === 1 ? (urls[0] ?? urls) : urls };
+  if (username) entry.username = username;
+  if (credential) entry.credential = credential;
+  return [entry];
+}
+
 export async function GET(request: Request) {
   // Accept EITHER authenticated Web user (Supabase session) OR paired TV Agent token
   let authorized = false;
@@ -152,10 +170,11 @@ export async function GET(request: Request) {
   }
 
   const turnConfig = getTurnConfig();
-  let turnServers: IceServerConfig[] = [];
+  let turnServers: IceServerConfig[] = getStaticTurnServers();
 
   if (turnConfig) {
-    turnServers = await fetchTurnServers(turnConfig.url, turnConfig.token);
+    const dynamicTurn = await fetchTurnServers(turnConfig.url, turnConfig.token);
+    turnServers = [...turnServers, ...dynamicTurn];
   }
 
   const iceServers: IceServerConfig[] = [

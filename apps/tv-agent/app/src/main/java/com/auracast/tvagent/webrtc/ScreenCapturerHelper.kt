@@ -44,8 +44,9 @@ class ScreenCapturerHelper(
         val data = projectionIntent ?: return null
         stopCapture()
 
-        val safeWidth = width.coerceIn(480, 1280)
-        val safeHeight = height.coerceIn(270, 720)
+        // Round to multiples of 16 so Android TV 10-14 hardware H.264/VP8 MediaCodec encoders never drop frames
+        val safeWidth = ((width.coerceIn(480, 1280)) / 16) * 16
+        val safeHeight = ((height.coerceIn(270, 720)) / 16) * 16
         val safeFps = fps.coerceIn(5, 30)
 
         val callback = object : MediaProjection.Callback() {

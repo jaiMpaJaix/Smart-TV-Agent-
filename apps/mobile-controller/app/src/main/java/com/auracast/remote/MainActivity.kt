@@ -3,6 +3,7 @@ package com.auracast.remote
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -285,6 +286,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun getDefaultVideoPoster(): Bitmap {
+                // Prevent Android WebView from painting its giant grey Play icon over live WebRTC <video>
+                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            }
+
             override fun onPermissionRequest(request: PermissionRequest?) {
                 // Grant protected media playback permissions requested by WebRTC player
                 request ?: return
