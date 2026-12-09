@@ -96,6 +96,11 @@ export function RemoteDeviceWorkspace({
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [sendingUpdate, setSendingUpdate] = useState(false);
 
+  const [atvPairingOpen, setAtvPairingOpen] = useState(false);
+  const [atvAwaitingPin, setAtvAwaitingPin] = useState(false);
+  const [atvPairPin, setAtvPairPin] = useState("");
+  const [atvPairBusy, setAtvPairBusy] = useState(false);
+
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
@@ -422,6 +427,57 @@ export function RemoteDeviceWorkspace({
     }
   }
 
+  async function handleStartAtvPair() {
+    bumpActivity();
+    setError(null);
+    setFeedback(null);
+    setAtvPairBusy(true);
+    try {
+      const result = await sendCommand("ATV_PAIR_START", {});
+      if (!result.ok && result.error) {
+        setError(result.error);
+      } else {
+        setAtvPairingOpen(true);
+        setAtvAwaitingPin(true);
+        setAtvPairPin("");
+        setFeedback(
+          "Permintaan kode pairing dikirim. Lihat 6 huruf/angka di layar TV lalu masukkan di bawah."
+        );
+      }
+    } finally {
+      setAtvPairBusy(false);
+    }
+  }
+
+  async function handleConfirmAtvPair(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const cleaned = atvPairPin.trim().toUpperCase().replace(/[^0-9A-F]/g, "");
+    if (cleaned.length !== 6) {
+      setError("Masukkan tepat 6 karakter huruf/angka (0-9, A-F) sesuai layar TV.");
+      return;
+    }
+
+    bumpActivity();
+    setError(null);
+    setFeedback(null);
+    setAtvPairBusy(true);
+    try {
+      const result = await sendCommand("ATV_PAIR_CONFIRM", { text: cleaned });
+      if (!result.ok && result.error) {
+        setError(result.error);
+      } else {
+        setAtvPairPin("");
+        setAtvAwaitingPin(false);
+        setAtvPairingOpen(false);
+        setFeedback(
+          "Kode pairing dikirim ke TV. Tunggu 1-2 detik hingga status Remote Hardware aktif."
+        );
+      }
+    } finally {
+      setAtvPairBusy(false);
+    }
+  }
+
   async function handleLaunchUrl(url: string, label?: string) {
     bumpActivity();
     setError(null);
@@ -645,6 +701,9 @@ export function RemoteDeviceWorkspace({
             {presence.online && presence.androidRelease
               ? ` (Android ${presence.androidRelease})`
               : ""}
+            {presence.online && presence.tvRemotePaired
+              ? " · Remote Hardware Aktif"
+              : ""}
             {adsSkippedCount > 0
               ? ` · ${adsSkippedCount} iklan dilewati`
               : ""}
@@ -820,6 +879,106 @@ export function RemoteDeviceWorkspace({
                 Nanti
               </GlassButton>
             </div>
+          </div>
+        </GlassCard>
+      ) : null}
+
+      {presence.online &&
+      (presence.tvRemotePaired === false || atvPairingOpen) ? (
+        <GlassCard
+          variant="solid"
+          className="border-[#38bdf8] bg-[#0c1d28] p-4"
+        >
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-[#f4f6fa]">
+                Aktifkan Remote Hardware (Kontrol D-Pad di YouTube, Netflix &amp; Semua Aplikasi)
+              </p>
+              <p className="text-xs leading-relaxed text-[#a8b0c2]">
+                Pairing satu kali (10 detik, tanpa kabel/PC) dengan layanan
+                remote resmi Google TV agar tombol Atas, Bawah, Kiri, Kanan, dan
+                OK bekerja 100% di dalam YouTube TV, layar pilih profil, Netflix,
+                dan semua aplikasi.
+              </p>
+            </div>
+
+            {!atvAwaitingPin ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <GlassButton
+                  variant="primary"
+                  disabled={channelState !== "connected" || atvPairBusy}
+                  onClick={() => void handleStartAtvPair()}
+                >
+                  <Gamepad2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {atvPairBusy
+                      ? "Meminta kode ke TV..."
+                      : "Munculkan Kode 6 Karakter di TV"}
+                  </span>
+                </GlassButton>
+                {atvPairingOpen && presence.tvRemotePaired ? (
+                  <GlassButton
+                    variant="secondary"
+                    onClick={() => setAtvPairingOpen(false)}
+                  >
+                    Tutup
+                  </GlassButton>
+                ) : null}
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => void handleConfirmAtvPair(e)}
+                className="space-y-2.5"
+              >
+                <label
+                  htmlFor="atv-pair-pin-input"
+                  className="block text-xs font-medium text-[#f4f6fa]"
+                >
+                  Ketik 6 kode huruf/angka yang muncul di layar TV Anda:
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    id="atv-pair-pin-input"
+                    type="text"
+                    maxLength={8}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={atvPairPin}
+                    onChange={(e) =>
+                      setAtvPairPin(
+                        e.target.value.toUpperCase().replace(/[^0-9A-F]/g, "").slice(0, 6)
+                      )
+                    }
+                    placeholder="Contoh: 4B91C2"
+                    className="ac-input font-mono text-base tracking-widest uppercase sm:max-w-[200px]"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <GlassButton
+                      type="submit"
+                      variant="primary"
+                      disabled={
+                        channelState !== "connected" ||
+                        atvPairBusy ||
+                        atvPairPin.length !== 6
+                      }
+                    >
+                      <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {atvPairBusy ? "Memverifikasi..." : "Konfirmasi Kode"}
+                      </span>
+                    </GlassButton>
+                    <GlassButton
+                      type="button"
+                      variant="secondary"
+                      disabled={channelState !== "connected" || atvPairBusy}
+                      onClick={() => void handleStartAtvPair()}
+                    >
+                      Minta Kode Baru
+                    </GlassButton>
+                  </div>
+                </div>
+              </form>
+            )}
           </div>
         </GlassCard>
       ) : null}
@@ -1209,6 +1368,40 @@ export function RemoteDeviceWorkspace({
                   })}
                 </div>
               </fieldset>
+
+              <div className="space-y-2 border-t border-[#242836] pt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#f4f6fa]">
+                    Remote Hardware Dalam Aplikasi (Android TV v2)
+                  </span>
+                  <span className="font-mono text-[11px] text-[#8e97ab]">
+                    {presence.tvRemoteConnected
+                      ? "Tersambung"
+                      : presence.tvRemotePaired
+                      ? "Terpasang"
+                      : "Belum Pairing"}
+                  </span>
+                </div>
+                <GlassButton
+                  variant="secondary"
+                  fullWidth
+                  disabled={channelState !== "connected" || atvPairBusy}
+                  onClick={() => {
+                    setAtvPairingOpen(true);
+                    void handleStartAtvPair();
+                  }}
+                >
+                  <Gamepad2
+                    className="h-4 w-4 shrink-0 text-[#38bdf8]"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {presence.tvRemotePaired
+                      ? "Pairing Ulang Remote Hardware TV"
+                      : "Aktifkan Remote Hardware (Munculkan Kode TV)"}
+                  </span>
+                </GlassButton>
+              </div>
 
               <div className="space-y-2 border-t border-[#242836] pt-4">
                 <div className="flex items-center justify-between gap-2">

@@ -27,6 +27,7 @@ import com.auracast.tvagent.data.StreamQuality
 import com.auracast.tvagent.data.TvCommandMessage
 import com.auracast.tvagent.data.TvEventMessage
 import com.auracast.tvagent.data.UnauthorizedDeviceException
+import com.auracast.tvagent.remote.AtvRemoteV2Client
 import com.auracast.tvagent.update.AppUpdateManager
 import com.auracast.tvagent.webrtc.WebRTCManager
 import io.github.jan.supabase.SupabaseClient
@@ -65,6 +66,8 @@ data class TvServiceUiState(
     val deviceName: String = "Google TV",
     val autoSkipEnabled: Boolean = true,
     val autoMuteAdsEnabled: Boolean = true,
+    val tvRemotePaired: Boolean = false,
+    val tvRemoteConnected: Boolean = false,
     val sleepTimeLabel: String? = null,
     val sleepTriggerAtMs: Long = 0L,
     val lastEventMessage: String? = null,
@@ -77,6 +80,7 @@ class RemoteControlService : Service() {
 
     private lateinit var prefs: SecurePrefs
     private lateinit var apiClient: AuraCastApiClient
+    private lateinit var atvRemoteClient: AtvRemoteV2Client
     private lateinit var screenTimeManager: ScreenTimeManager
     private lateinit var commandDispatcher: CommandDispatcher
     private lateinit var webRTCManager: WebRTCManager
@@ -107,6 +111,26 @@ class RemoteControlService : Service() {
         acquireLowLatencyWifiLock()
         registerNetworkChangeWatcher()
 
+        atvRemoteClient = AtvRemoteV2Client(
+            scope = serviceScope,
+            isPairedProvider = { prefs.tvRemotePaired },
+            onPairedStateChanged = { paired, connected ->
+                updateUiState {
+                    copy(
+                        tvRemotePaired = paired,
+                        tvRemoteConnected = connected
+                    )
+                }
+                serviceScope.launch { publishPresence() }
+            }
+        )
+        if (prefs.tvRemotePaired) {
+            atvRemoteClient.startMaintainingConnection()
+        }
+        AuraCastAccessibilityService.hardwareKeyInjector = { keyCode ->
+            if (prefs.tvRemotePaired) atvRemoteClient.sendKey(keyCode) else false
+        }
+
         screenTimeManager = ScreenTimeManager(
             appContext = applicationContext,
             prefs = prefs,
@@ -131,6 +155,13 @@ class RemoteControlService : Service() {
                         )
                     )
                 }
+            },
+            onHardwareSleepKey = {
+                if (prefs.tvRemotePaired) {
+                    atvRemoteClient.sendKey(AtvRemoteV2Client.KEYCODE_SLEEP)
+                } else {
+                    false
+                }
             }
         )
         screenTimeManager.restoreSavedSchedule()
@@ -139,11 +170,14 @@ class RemoteControlService : Service() {
             context = applicationContext,
             prefs = prefs,
             screenTimeManager = screenTimeManager,
+            atvRemote = atvRemoteClient,
             onConfigChanged = {
                 updateUiState {
                     copy(
                         autoSkipEnabled = prefs.autoSkipEnabled,
                         autoMuteAdsEnabled = prefs.autoMuteAdsEnabled,
+                        tvRemotePaired = prefs.tvRemotePaired,
+                        tvRemoteConnected = atvRemoteClient.isConnected(),
                         overlayPermissionGranted = commandDispatcher.canDrawOverlays()
                     )
                 }
@@ -247,6 +281,8 @@ class RemoteControlService : Service() {
                         deviceName = prefs.deviceName,
                         autoSkipEnabled = prefs.autoSkipEnabled,
                         autoMuteAdsEnabled = prefs.autoMuteAdsEnabled,
+                        tvRemotePaired = prefs.tvRemotePaired,
+                        tvRemoteConnected = atvRemoteClient.isConnected(),
                         unpairedRemotely = false
                     )
                 }
@@ -269,6 +305,8 @@ class RemoteControlService : Service() {
                         deviceName = prefs.deviceName,
                         autoSkipEnabled = prefs.autoSkipEnabled,
                         autoMuteAdsEnabled = prefs.autoMuteAdsEnabled,
+                        tvRemotePaired = prefs.tvRemotePaired,
+                        tvRemoteConnected = atvRemoteClient.isConnected(),
                         unpairedRemotely = false
                     )
                 }
@@ -583,6 +621,8 @@ class RemoteControlService : Service() {
                     put("auto_mute_ads", prefs.autoMuteAdsEnabled)
                     put("accessibility_ready", AuraCastAccessibilityService.instance != null)
                     put("overlay_ready", commandDispatcher.canDrawOverlays())
+                    put("tv_remote_paired", prefs.tvRemotePaired)
+                    put("tv_remote_connected", atvRemoteClient.isConnected())
                     put("android_sdk", Build.VERSION.SDK_INT)
                     put("android_release", Build.VERSION.RELEASE ?: "")
                     put("app_version", BuildConfig.VERSION_NAME)
@@ -731,6 +771,8 @@ class RemoteControlService : Service() {
     override fun onDestroy() {
         AuraCastAccessibilityService.onAdSkippedCallback = null
         AuraCastAccessibilityService.onAdMuteStateChanged = null
+        AuraCastAccessibilityService.hardwareKeyInjector = null
+        atvRemoteClient.stop()
         networkCallback?.let { cb ->
             runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
         }

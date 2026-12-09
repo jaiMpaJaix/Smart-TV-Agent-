@@ -29,6 +29,8 @@ export interface TvLivePresence {
   autoMuteAds: boolean | null;
   accessibilityReady: boolean | null;
   overlayReady: boolean | null;
+  tvRemotePaired: boolean | null;
+  tvRemoteConnected: boolean | null;
   androidSdk: number | null;
   androidRelease: string | null;
   appVersion: string | null;
@@ -59,6 +61,8 @@ export function useTVCommandChannel(deviceId: string) {
     autoMuteAds: null,
     accessibilityReady: null,
     overlayReady: null,
+    tvRemotePaired: null,
+    tvRemoteConnected: null,
     androidSdk: null,
     androidRelease: null,
     appVersion: null,
@@ -169,6 +173,14 @@ export function useTVCommandChannel(deviceId: string) {
         overlayReady:
           typeof foundTv.overlay_ready === "boolean"
             ? foundTv.overlay_ready
+            : null,
+        tvRemotePaired:
+          typeof foundTv.tv_remote_paired === "boolean"
+            ? foundTv.tv_remote_paired
+            : null,
+        tvRemoteConnected:
+          typeof foundTv.tv_remote_connected === "boolean"
+            ? foundTv.tv_remote_connected
             : null,
         androidSdk:
           typeof foundTv.android_sdk === "number" ? foundTv.android_sdk : null,

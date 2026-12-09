@@ -49,6 +49,10 @@ class SecurePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_MUTE_ADS, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_MUTE_ADS, value).apply()
 
+    var tvRemotePaired: Boolean
+        get() = prefs.getBoolean(KEY_TV_REMOTE_PAIRED, false)
+        set(value) = prefs.edit().putBoolean(KEY_TV_REMOTE_PAIRED, value).apply()
+
     var sleepTriggerAtMs: Long
         get() = prefs.getLong(KEY_SLEEP_TRIGGER_AT_MS, 0L)
         set(value) = prefs.edit().putLong(KEY_SLEEP_TRIGGER_AT_MS, value).apply()
@@ -120,6 +124,7 @@ class SecurePrefs(context: Context) {
         private const val KEY_DEVICE_NAME = "device_name"
         private const val KEY_AUTO_SKIP = "auto_skip_enabled"
         private const val KEY_AUTO_MUTE_ADS = "auto_mute_ads_enabled"
+        private const val KEY_TV_REMOTE_PAIRED = "tv_remote_v2_paired"
         private const val KEY_SLEEP_TRIGGER_AT_MS = "sleep_trigger_at_ms"
         private const val KEY_SLEEP_TIME_LABEL = "sleep_time_label"
         private const val KEY_RESOLUTION = "preferred_resolution"

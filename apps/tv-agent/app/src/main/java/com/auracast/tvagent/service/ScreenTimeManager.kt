@@ -33,7 +33,8 @@ class ScreenTimeManager(
     private val prefs: SecurePrefs,
     private val scope: CoroutineScope,
     private val onScheduleChanged: (ScreenTimeSchedule?) -> Unit,
-    private val onSleepTriggered: (String) -> Unit
+    private val onSleepTriggered: (String) -> Unit,
+    private val onHardwareSleepKey: (suspend () -> Boolean)? = null
 ) {
 
     private var timerJob: Job? = null
@@ -110,8 +111,17 @@ class ScreenTimeManager(
         if (accService != null) {
             accService.performGlobalKey("HOME")
             delay(350L)
+        }
 
-            // 3. Official Android 9+ sleep/lock global action (puts Google TV directly to standby)
+        // 3. Hardware KEYCODE_SLEEP via paired Android TV Remote v2 (works across Android 10-14)
+        if (onHardwareSleepKey != null && onHardwareSleepKey.invoke()) {
+            val msg = "TV masuk mode tidur hardware ($reasonLabel)."
+            onSleepTriggered(msg)
+            return true to msg
+        }
+
+        // 4. Official Android 9+ sleep/lock global action via Accessibility
+        if (accService != null) {
             val locked = accService.performLockScreen()
             if (locked) {
                 val msg = "TV masuk mode tidur ($reasonLabel)."

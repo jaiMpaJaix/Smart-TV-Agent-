@@ -740,6 +740,19 @@ private fun PairedStatusScreen(
                 onClick = onRequestScreenCapture
             )
 
+            PermissionChecklistRow(
+                title = "4. Remote Hardware Dalam Aplikasi (Atas/Bawah/Kiri/Kanan/OK di YouTube, Netflix & semua app)",
+                granted = serviceState.tvRemotePaired,
+                actionLabel = if (serviceState.tvRemoteConnected) {
+                    "Aktif (Hardware)"
+                } else if (serviceState.tvRemotePaired) {
+                    "Terpasang"
+                } else {
+                    "Aktifkan dari HP"
+                },
+                onClick = {}
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

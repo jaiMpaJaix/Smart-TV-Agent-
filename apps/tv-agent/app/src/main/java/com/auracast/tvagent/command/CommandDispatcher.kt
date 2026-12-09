@@ -12,6 +12,7 @@ import com.auracast.tvagent.BuildConfig
 import com.auracast.tvagent.data.SecurePrefs
 import com.auracast.tvagent.data.TvCommandMessage
 import com.auracast.tvagent.data.TvEventMessage
+import com.auracast.tvagent.remote.AtvRemoteV2Client
 import com.auracast.tvagent.service.AuraCastAccessibilityService
 import com.auracast.tvagent.service.ScreenTimeManager
 import com.auracast.tvagent.ui.TvOverlayMessageManager
@@ -25,6 +26,7 @@ class CommandDispatcher(
     private val context: Context,
     private val prefs: SecurePrefs,
     private val screenTimeManager: ScreenTimeManager,
+    private val atvRemote: AtvRemoteV2Client,
     private val onConfigChanged: () -> Unit,
     private val onAsyncEvent: (TvEventMessage) -> Unit = {}
 ) {
@@ -54,6 +56,8 @@ class CommandDispatcher(
             "SET_SCREEN_TIME" -> handleSetScreenTime(command)
             "CANCEL_SCREEN_TIME" -> handleCancelScreenTime(command)
             "SLEEP_NOW" -> handleSleepNow(command)
+            "ATV_PAIR_START" -> handleAtvPairStart(command)
+            "ATV_PAIR_CONFIRM" -> handleAtvPairConfirm(command)
             "DIAGNOSE" -> handleDiagnose(command)
             "TRIGGER_UPDATE" -> handleTriggerUpdate(command)
             "CONFIG" -> handleConfig(command)
@@ -91,7 +95,7 @@ class CommandDispatcher(
         )
     }
 
-    private fun handleMediaKey(command: TvCommandMessage): TvEventMessage {
+    private suspend fun handleMediaKey(command: TvCommandMessage): TvEventMessage {
         val key = command.payload.key.orEmpty()
         val keyCode = when (key) {
             "PLAY_PAUSE" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
@@ -106,6 +110,24 @@ class CommandDispatcher(
                 type = "ERROR",
                 cmdId = command.id,
                 message = "Tombol media tidak valid: $key"
+            )
+        }
+
+        // Prefer real hardware key injection via Android TV Remote v2 when paired
+        val remoteKeyCode = when (key) {
+            "PLAY_PAUSE", "PLAY", "PAUSE" -> AtvRemoteV2Client.KEYCODE_MEDIA_PLAY_PAUSE
+            "NEXT" -> AtvRemoteV2Client.KEYCODE_MEDIA_NEXT
+            "PREVIOUS" -> AtvRemoteV2Client.KEYCODE_MEDIA_PREVIOUS
+            "REWIND" -> AtvRemoteV2Client.KEYCODE_MEDIA_REWIND
+            "FAST_FORWARD" -> AtvRemoteV2Client.KEYCODE_MEDIA_FAST_FORWARD
+            "STOP" -> AtvRemoteV2Client.KEYCODE_MEDIA_STOP
+            else -> null
+        }
+        if (prefs.tvRemotePaired && remoteKeyCode != null && atvRemote.sendKey(remoteKeyCode)) {
+            return TvEventMessage(
+                type = "CMD_ACK",
+                cmdId = command.id,
+                message = "Kontrol media $key dikirim (Remote Hardware TV)"
             )
         }
 
@@ -282,17 +304,38 @@ class CommandDispatcher(
 
     private suspend fun handleManualSkipAd(command: TvCommandMessage): TvEventMessage {
         val service = AuraCastAccessibilityService.instance
-            ?: return TvEventMessage(
+        if (service != null) {
+            val (ok, detail) = service.triggerManualSkipAd()
+            if (ok) {
+                return TvEventMessage(
+                    type = "AD_SKIPPED",
+                    cmdId = command.id,
+                    message = detail
+                )
+            }
+        }
+
+        // Direct hardware OK press fallback via Android TV Remote v2 (works on YouTube TV Android 10-14)
+        if (prefs.tvRemotePaired && atvRemote.sendKey(AtvRemoteV2Client.KEYCODE_DPAD_CENTER)) {
+            return TvEventMessage(
+                type = "AD_SKIPPED",
+                cmdId = command.id,
+                message = "Perintah OK hardware dikirim untuk melewati iklan YouTube TV"
+            )
+        }
+
+        if (service == null) {
+            return TvEventMessage(
                 type = "PERMISSION_REQUIRED",
                 cmdId = command.id,
-                message = "Izin Aksesibilitas AuraCast belum diaktifkan di Google TV."
+                message = "Aktifkan Remote Hardware TV atau Izin Aksesibilitas AuraCast untuk melewati iklan."
             )
+        }
 
-        val (ok, detail) = service.triggerManualSkipAd()
         return TvEventMessage(
-            type = if (ok) "AD_SKIPPED" else "ERROR",
+            type = "ERROR",
             cmdId = command.id,
-            message = detail
+            message = "Tombol Lewati iklan belum terdeteksi. Aktifkan Remote Hardware TV agar tombol OK/Skip bekerja di semua aplikasi."
         )
     }
 
@@ -336,14 +379,29 @@ class CommandDispatcher(
     }
 
     private suspend fun handleGlobal(command: TvCommandMessage): TvEventMessage {
+        val key = command.payload.key.orEmpty()
+        val remoteKeyCode = when (key) {
+            "BACK" -> AtvRemoteV2Client.KEYCODE_BACK
+            "HOME" -> AtvRemoteV2Client.KEYCODE_HOME
+            "RECENTS" -> AtvRemoteV2Client.KEYCODE_APP_SWITCH
+            else -> null
+        }
+
+        if (prefs.tvRemotePaired && remoteKeyCode != null && atvRemote.sendKey(remoteKeyCode)) {
+            return TvEventMessage(
+                type = "CMD_ACK",
+                cmdId = command.id,
+                message = "Aksi global $key dieksekusi (Remote Hardware TV)"
+            )
+        }
+
         val service = AuraCastAccessibilityService.instance
             ?: return TvEventMessage(
                 type = "PERMISSION_REQUIRED",
                 cmdId = command.id,
-                message = "Izin Aksesibilitas AuraCast belum diaktifkan di Google TV."
+                message = "Aktifkan Remote Hardware TV atau Izin Aksesibilitas AuraCast di Google TV."
             )
 
-        val key = command.payload.key.orEmpty()
         val ok = service.performGlobalKey(key)
         return if (ok) {
             TvEventMessage(
@@ -361,19 +419,68 @@ class CommandDispatcher(
     }
 
     private suspend fun handleDpad(command: TvCommandMessage): TvEventMessage {
+        val key = command.payload.key.orEmpty()
+        val remoteKeyCode = when (key) {
+            "UP" -> AtvRemoteV2Client.KEYCODE_DPAD_UP
+            "DOWN" -> AtvRemoteV2Client.KEYCODE_DPAD_DOWN
+            "LEFT" -> AtvRemoteV2Client.KEYCODE_DPAD_LEFT
+            "RIGHT" -> AtvRemoteV2Client.KEYCODE_DPAD_RIGHT
+            "OK" -> AtvRemoteV2Client.KEYCODE_DPAD_CENTER
+            else -> null
+        }
+
+        // Tier 1 (Works inside YouTube TV, profile picker, Netflix, Vidio, games on Android 10-14!):
+        // Inject real hardware KeyEvent via paired local Android TV Remote Service v2.
+        if (prefs.tvRemotePaired && remoteKeyCode != null) {
+            if (atvRemote.sendKey(remoteKeyCode)) {
+                return TvEventMessage(
+                    type = "CMD_ACK",
+                    cmdId = command.id,
+                    message = "Tombol $key dieksekusi (Remote Hardware TV)"
+                )
+            }
+        }
+
         val service = AuraCastAccessibilityService.instance
             ?: return TvEventMessage(
                 type = "PERMISSION_REQUIRED",
                 cmdId = command.id,
-                message = "Aktifkan layanan Aksesibilitas AuraCast di TV untuk navigasi D-Pad."
+                message = "Aktifkan Remote Hardware TV (1 klik di HP) atau Layanan Aksesibilitas AuraCast di TV."
             )
 
-        val key = command.payload.key.orEmpty()
         val (ok, detail) = service.performDpadKey(key)
+        val enrichedDetail = if (!ok && !prefs.tvRemotePaired && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            "$detail Aktifkan fitur 'Remote Dalam Aplikasi (Pairing Kode TV)' di panel atas HP agar tombol arah & OK bekerja 100% di YouTube & Netflix."
+        } else {
+            detail
+        }
         return TvEventMessage(
             type = if (ok) "CMD_ACK" else "ERROR",
             cmdId = command.id,
-            message = detail
+            message = enrichedDetail
+        )
+    }
+
+    private suspend fun handleAtvPairStart(command: TvCommandMessage): TvEventMessage {
+        val result = atvRemote.startPairing("AuraCast Remote")
+        return TvEventMessage(
+            type = if (result.ok) "CMD_ACK" else "ERROR",
+            cmdId = command.id,
+            message = result.message
+        )
+    }
+
+    private suspend fun handleAtvPairConfirm(command: TvCommandMessage): TvEventMessage {
+        val pin = command.payload.text.orEmpty()
+        val result = atvRemote.confirmPairing(pin)
+        if (result.ok) {
+            prefs.tvRemotePaired = true
+            onConfigChanged()
+        }
+        return TvEventMessage(
+            type = if (result.ok) "CMD_ACK" else "ERROR",
+            cmdId = command.id,
+            message = result.message
         )
     }
 
@@ -406,17 +513,22 @@ class CommandDispatcher(
         val service = AuraCastAccessibilityService.instance
         val overlayStatus = if (canDrawOverlays()) "Aktif" else "Belum Aktif"
         val accStatus = if (service != null) "Aktif" else "Belum Aktif"
-        val dpadMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            "DPAD Sistem (Android 13+)"
-        } else {
-            "Focus/Gestur (Android ${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT})"
+        val hardwareStatus = when {
+            atvRemote.isConnected() -> "Aktif (Tersambung)"
+            prefs.tvRemotePaired -> "Terpasang (Menyambungkan)"
+            else -> "Belum Pairing"
+        }
+        val dpadMode = when {
+            prefs.tvRemotePaired -> "Remote Hardware v2 (Semua Aplikasi)"
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> "DPAD Sistem (Android 13+)"
+            else -> "Focus/Gestur (Android ${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT})"
         }
         val screenInfo = service?.inspectCurrentScreen() ?: "Aksesibilitas nonaktif"
 
         return TvEventMessage(
             type = "CMD_ACK",
             cmdId = command.id,
-            message = "v${BuildConfig.VERSION_NAME} | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | Aksesibilitas: $accStatus | Overlay: $overlayStatus | Mode: $dpadMode | $screenInfo"
+            message = "v${BuildConfig.VERSION_NAME} | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | Remote Hardware: $hardwareStatus | Aksesibilitas: $accStatus | Overlay: $overlayStatus | Mode: $dpadMode | $screenInfo"
         )
     }
 

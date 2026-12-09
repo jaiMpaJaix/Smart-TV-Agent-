@@ -1,6 +1,6 @@
 import type { PreferredResolution } from "@/types/database";
 
-export const AURACAST_APP_VERSION = "4.1.0";
+export const AURACAST_APP_VERSION = "4.2.0";
 
 export type TvPresencePayload = {
   role: "tv";
@@ -10,6 +10,8 @@ export type TvPresencePayload = {
   auto_mute_ads?: boolean;
   accessibility_ready?: boolean;
   overlay_ready?: boolean;
+  tv_remote_paired?: boolean;
+  tv_remote_connected?: boolean;
   android_sdk?: number;
   android_release?: string;
   app_version?: string;
@@ -72,6 +74,8 @@ export type CommandAction =
   | "SET_SCREEN_TIME"
   | "CANCEL_SCREEN_TIME"
   | "SLEEP_NOW"
+  | "ATV_PAIR_START"
+  | "ATV_PAIR_CONFIRM"
   | "DIAGNOSE"
   | "TRIGGER_UPDATE"
   | "CONFIG";

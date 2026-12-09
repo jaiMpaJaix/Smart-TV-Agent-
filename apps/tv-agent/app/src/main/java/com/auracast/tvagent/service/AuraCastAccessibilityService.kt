@@ -132,6 +132,20 @@ class AuraCastAccessibilityService : AccessibilityService() {
             schedulePostSkipUnmute()
             return true
         }
+
+        val injector = hardwareKeyInjector
+        if (injector != null) {
+            lastSkipClickMs = System.currentTimeMillis()
+            serviceScope.launch {
+                val sent = injector(23) // KEYCODE_DPAD_CENTER
+                if (sent) {
+                    val msg = "Iklan YouTube dilewati otomatis via Remote Hardware (${matchedRaw.trim()})"
+                    onAdSkippedCallback?.invoke(msg)
+                    schedulePostSkipUnmute()
+                }
+            }
+            return true
+        }
         return false
     }
 
@@ -301,6 +315,18 @@ class AuraCastAccessibilityService : AccessibilityService() {
                 val msg = "Perintah OK (DPAD Center) dikirim untuk melewati iklan YouTube TV"
                 onAdSkippedCallback?.invoke(msg)
                 schedulePostSkipUnmute()
+                return true to msg
+            }
+
+            val injector = hardwareKeyInjector
+            if (injector != null) {
+                lastSkipClickMs = System.currentTimeMillis()
+                serviceScope.launch {
+                    injector(23) // KEYCODE_DPAD_CENTER
+                    schedulePostSkipUnmute()
+                }
+                val msg = "Perintah OK hardware dikirim untuk melewati iklan YouTube TV"
+                onAdSkippedCallback?.invoke(msg)
                 return true to msg
             }
 
@@ -932,6 +958,9 @@ class AuraCastAccessibilityService : AccessibilityService() {
 
         @Volatile
         var onAdMuteStateChanged: ((Boolean, String) -> Unit)? = null
+
+        @Volatile
+        var hardwareKeyInjector: (suspend (Int) -> Boolean)? = null
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
