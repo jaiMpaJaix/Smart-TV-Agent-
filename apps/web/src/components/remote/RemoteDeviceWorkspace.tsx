@@ -617,9 +617,9 @@ export function RemoteDeviceWorkspace({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3 sm:space-y-4">
       {/* Compact Device Header & Quick Toggles (zero collisions on mobile 375px) */}
-      <div className="flex flex-col gap-3 border-b border-[#242836] pb-4 lg:flex-row lg:items-end lg:justify-between">
+      <div className="flex flex-col gap-2.5 border-b border-[#242836] pb-3 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0 space-y-1">
           <Link
             href="/dashboard"
@@ -925,11 +925,11 @@ export function RemoteDeviceWorkspace({
         </div>
       ) : null}
 
-      {/* UNIFIED REMOTE COCKPIT 4.0: Live Screen fused directly with Navigation Controls */}
+      {/* UNIFIED REMOTE COCKPIT 4.0: Live Screen fused directly with Navigation Controls (zero sticky overlap) */}
       <div className="overflow-hidden rounded-2xl border border-[#2c3244] bg-[#111218]">
         <div className="grid grid-cols-1 lg:grid-cols-12 lg:divide-x lg:divide-[#242836]">
-          {/* Attached Live Screen Stage (sticky on mobile so D-Pad stays right underneath!) */}
-          <section className="sticky top-16 z-20 border-b border-[#242836] bg-[#111218] lg:static lg:col-span-7 lg:border-b-0 xl:col-span-8">
+          {/* Attached Live Screen Stage (normal flow on mobile so 4-tab bar & D-Pad are never covered) */}
+          <section className="relative border-b border-[#242836] bg-[#111218] lg:col-span-7 lg:border-b-0 xl:col-span-8">
             <VideoViewport
               deviceName={device.name}
               connectionState={connectionState}
@@ -963,11 +963,11 @@ export function RemoteDeviceWorkspace({
           </section>
 
           {/* Attached 4-Tab Control Deck (Remote | Pesan & Tidur | Cast | Setelan) */}
-          <section className="p-4 sm:p-5 lg:col-span-5 xl:col-span-4">
+          <section className="relative p-3.5 sm:p-5 lg:col-span-5 xl:col-span-4">
             <div
               role="tablist"
               aria-label="Panel kontrol TV"
-              className="mb-5 grid grid-cols-4 gap-1 rounded-xl border border-[#242836] bg-[#0b0c11] p-1"
+              className="mb-4 grid grid-cols-4 gap-1 rounded-xl border border-[#242836] bg-[#0b0c11] p-1"
             >
               {(
                 [

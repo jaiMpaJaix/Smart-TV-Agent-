@@ -137,13 +137,13 @@ export function TactileDPad({
   }
 
   return (
-    <div className="space-y-6">
-      {/* Tactile D-Pad (thumb-friendly >= 56px targets with clear gaps) */}
+    <div className="space-y-4 sm:space-y-5">
+      {/* Tactile D-Pad (thumb-friendly >= 52px targets with clear gaps) */}
       <div className="flex flex-col items-center">
         <div
           role="group"
           aria-label="Navigasi D-Pad TV"
-          className="grid grid-cols-3 gap-2.5"
+          className="grid grid-cols-3 gap-2 sm:gap-2.5"
         >
           <div aria-hidden="true" />
           <button

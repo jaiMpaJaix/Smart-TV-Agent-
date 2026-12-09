@@ -164,7 +164,7 @@ export function VideoViewport({
       <div
         ref={frameRef}
         onClick={handleVideoStageClick}
-        className={`relative aspect-video w-full bg-[#07070a] ${
+        className={`relative aspect-video min-h-[196px] w-full bg-[#07070a] sm:min-h-0 ${
           isStreaming && onTapScreen ? "cursor-crosshair select-none" : ""
         }`}
       >
@@ -200,12 +200,12 @@ export function VideoViewport({
         ) : null}
 
         {!isStreaming ? (
-          <div className="flex h-full w-full flex-col items-center justify-center px-4 py-4 text-center">
-            <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#242836] bg-[#111218] text-[#38bdf8]">
-              <Tv className="h-5 w-5" aria-hidden="true" />
+          <div className="flex h-full w-full flex-col items-center justify-center px-4 py-3 text-center">
+            <div className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#242836] bg-[#111218] text-[#38bdf8]">
+              <Tv className="h-4 w-4" aria-hidden="true" />
             </div>
 
-            <h2 className="mt-2.5 text-sm font-semibold text-[#f4f6fa]">
+            <h2 className="mt-2 text-sm font-semibold text-[#f4f6fa]">
               {isBusy
                 ? "Menghubungkan layar langsung TV..."
                 : viewerState === "reconnecting"
@@ -217,7 +217,7 @@ export function VideoViewport({
                 : "Menunggu TV Agent tersambung"}
             </h2>
 
-            <p className="mt-1 max-w-md text-xs leading-relaxed text-[#a8b0c2]">
+            <p className="mt-1 max-w-md text-xs leading-snug text-[#a8b0c2]">
               {isBusy
                 ? "Menyiapkan jalur video WebRTC lintas jaringan."
                 : tvOnline
@@ -227,7 +227,7 @@ export function VideoViewport({
                 : "Pastikan AuraCast TV Agent berjalan di Google TV Anda."}
             </p>
 
-            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
               {isBusy ? (
                 <GlassButton
                   variant="secondary"
@@ -280,42 +280,29 @@ export function VideoViewport({
         </div>
       ) : null}
 
-      {/* Compact attached action bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#242836] bg-[#0c0d12] px-3.5 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          {isStreaming || isBusy || viewerState === "reconnecting" ? (
-            <>
-              <GlassButton
-                variant="danger"
-                onClick={onStopStream}
-                className="px-3 text-xs"
-              >
-                <Square className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Stop Stream</span>
-              </GlassButton>
+      {/* Compact attached action bar (stream controls when active; slim 1-line note when idle) */}
+      {isStreaming || isBusy || viewerState === "reconnecting" ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#242836] bg-[#0c0d12] px-3.5 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <GlassButton
+              variant="danger"
+              onClick={onStopStream}
+              className="px-3 text-xs"
+            >
+              <Square className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Stop Stream</span>
+            </GlassButton>
 
-              <GlassButton
-                variant="secondary"
-                onClick={onStartStream}
-                className="px-3 text-xs"
-              >
-                <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Refresh</span>
-              </GlassButton>
-            </>
-          ) : (
             <GlassButton
               variant="secondary"
               onClick={onStartStream}
               className="px-3 text-xs"
             >
-              <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Nyalakan Live View</span>
+              <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Refresh</span>
             </GlassButton>
-          )}
-        </div>
+          </div>
 
-        <div className="flex items-center gap-2">
           {isStreaming ? (
             <GlassButton
               variant="secondary"
@@ -326,13 +313,13 @@ export function VideoViewport({
               <Maximize2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Layar Penuh</span>
             </GlassButton>
-          ) : (
-            <span className="text-[11px] text-[#8e97ab]">
-              DRM (Netflix/Vidio) tampil hitam, remote tetap aktif
-            </span>
-          )}
+          ) : null}
         </div>
-      </div>
+      ) : (
+        <div className="border-t border-[#242836] bg-[#0c0d12] px-3.5 py-2 text-center text-[11px] text-[#8e97ab] sm:text-left">
+          DRM (Netflix/Vidio) tampil hitam, remote tetap aktif
+        </div>
+      )}
     </div>
   );
 }

@@ -86,7 +86,7 @@ export default async function RemoteDevicePage({
       <main
         id="main-content"
         tabIndex={-1}
-        className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8"
+        className="mx-auto max-w-6xl px-4 py-4 sm:px-6 sm:py-6"
       >
         <RemoteDeviceWorkspace
           initialDevice={device as TvDevice}
